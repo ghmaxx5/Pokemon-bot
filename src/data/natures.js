@@ -72,4 +72,34 @@ function naturesBoosting(stat) {
   return Object.keys(NATURE_MODIFIERS).filter(n => NATURE_MODIFIERS[n].up === stat);
 }
 
-module.exports = { NATURE_MODIFIERS, STAT_LABELS, getNatureMultiplier, describeNature, naturesBoosting };
+const STAT_ARROWS = { atk: "Atk", def: "Def", spatk: "SpA", spdef: "SpD", spd: "Spd" };
+
+/** Formats a nature with stat arrows, e.g. "Adamant (▲Atk ▼SpA)". */
+function formatNature(nature) {
+  const base = nature || "Hardy";
+  const mod = NATURE_MODIFIERS[base];
+  if (mod && mod.up && mod.down) {
+    return `${base} (▲${STAT_ARROWS[mod.up] || mod.up} ▼${STAT_ARROWS[mod.down] || mod.down})`;
+  }
+  return base;
+}
+
+const STAT_INPUT_ALIASES = {
+  atk: "atk", attack: "atk",
+  def: "def", defense: "def", defence: "def",
+  spatk: "spatk", spa: "spatk", "sp.atk": "spatk", "sp-atk": "spatk", specialattack: "spatk", "special attack": "spatk",
+  spdef: "spdef", "sp.def": "spdef", "sp-def": "spdef", specialdefense: "spdef", "special defense": "spdef",
+  spd: "spd", spe: "spd", speed: "spd"
+};
+
+/** Resolves a user-entered stat token (e.g. "atk", "spa", "speed") to a stat key. */
+function resolveStatAlias(input) {
+  if (!input) return null;
+  const key = String(input).toLowerCase().trim();
+  return STAT_INPUT_ALIASES[key] || null;
+}
+
+module.exports = {
+  NATURE_MODIFIERS, STAT_LABELS,
+  getNatureMultiplier, describeNature, naturesBoosting, formatNature, resolveStatAlias
+};

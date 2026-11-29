@@ -1,7 +1,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonByName, getPokemonImage } = require("../data/pokemonLoader");
-const { capitalize, totalIV } = require("../utils/helpers");
+const { capitalize, speciesName, totalIV } = require("../utils/helpers");
 const { getPokemonIdByPosition } = require("../utils/positionHelper");
 const { getPokemonLock } = require("../utils/lockHelper");
 const { SHOP_ITEMS } = require("../data/shopItems");
@@ -16,10 +16,10 @@ function classify(evo, pokemon, inventory) {
   const target = getPokemonByName(evo.to);
   if (!target) return null;
 
-  const base = { evo, target, name: capitalize(target.displayName || target.name) };
+  const base = { evo, target, name: speciesName(target, target.id) };
   const trigger = evo.trigger || (evo.level ? "level-up" : "other");
 
-  if (trigger === "level-up" && evo.level) {
+  if ((trigger === "level-up" || trigger === "other") && evo.level) {
     return pokemon.level >= evo.level
       ? { ...base, kind: "level", ready: true, note: `Lv. ${evo.level} reached` }
       : { ...base, kind: "level", ready: false, note: `needs Lv. ${evo.level} (currently ${pokemon.level})` };
@@ -105,7 +105,7 @@ async function commitEvolution(userId, pokemonDbId, target, item) {
 
 function resultEmbed(p, fromData, option) {
   const iv = totalIV({ hp: p.iv_hp, atk: p.iv_atk, def: p.iv_def, spatk: p.iv_spatk, spdef: p.iv_spdef, spd: p.iv_spd });
-  const fromName = p.nickname || capitalize(fromData.displayName || fromData.name);
+  const fromName = p.nickname || speciesName(fromData, p.pokemon_id);
   const lines = [
     `${p.shiny ? "✨ " : ""}**${fromName}** evolved into **${option.name}**!`,
     "",
@@ -158,7 +158,7 @@ async function execute(message, args, spawns, prefix) {
   const data = getPokemonById(p.pokemon_id);
   if (!data) return message.reply("Pokémon data not found.");
 
-  const displayName = p.nickname || capitalize(data.displayName || data.name);
+  const displayName = p.nickname || speciesName(data, p.pokemon_id);
 
   if (!data.evolutionTo || data.evolutionTo.length === 0) {
     return message.reply(`**${displayName}** has no further evolutions!`);
@@ -258,6 +258,10 @@ async function execute(message, args, spawns, prefix) {
 }
 
 async function doEvolve(message, userId, pokemonDbId, p, data, option, prefix) {
+  const lock = await getPokemonLock(pokemonDbId);
+  if (lock) {
+    return message.channel.send(`You can't evolve a Pokémon that is ${lock.label}. Remove it from there first.`);
+  }
   let outcome;
   try {
     outcome = await commitEvolution(userId, pokemonDbId, option.target, option.item);

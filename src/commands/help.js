@@ -21,7 +21,7 @@ const PAGES = [
           "They spawn in your configured spawn channel(s).\n" +
           "Type `c!catch <name>` to catch the Pokémon.\n" +
           "Use `c!hint` if you're unsure of the name.\n" +
-          "✨ Shiny is revealed only after catching — stay sharc!"
+          "✨ Shiny is revealed only after catching — stay sharp!"
       }
     ]
   },
@@ -34,27 +34,27 @@ const PAGES = [
         value:
           "`c!catch <name>` — Catch a wild Pokémon\n" +
           "`c!hint` — Get a hint for the current wild Pokémon\n" +
-          "`c!pokemon` — View your Pokémon collection\n" +
+          "`c!pokemon` — View your collection (`c!p`)\n" +
+          "`c!order <sort>` — Set default collection sort (`c!sort`)\n" +
           "`c!info <#>` — Detailed info about a Pokémon\n" +
           "`c!select <#>` — Set active Pokémon\n" +
-          "`c!favorite <#>` — Toggle favorite\n" +
+          "`c!favorite <#>` — Toggle favorite (`c!fav` / `c!unfav`)\n" +
           "`c!nickname <#> <name>` — Give a nickname\n" +
           "`c!release <#>` — Release a Pokémon ⚠️"
       },
       {
-        name: "━━━ 🔍 Filters for c!pokemon ━━━",
+        name: "━━━ 🔍 Filters & Sorts for c!pokemon ━━━",
         value:
-          "`--shiny` `--fav` `--legendary` `--mythical`\n" +
-          "`--type <type>` — filter by type\n" +
-          "`--name <n>` — filter by name\n" +
-          "`--iv` — sort by IV%\n" +
-          "`--level` — sort by level"
+          "`--shiny` `--fav` `--legendary` `--mythical` `--holding` `--mega`\n" +
+          "`--type <type>` `--name <text>` `--nature <n>` `--rarity <tier>`\n" +
+          "`--miniv <N>` `--maxiv <N>` `--minlevel <N>` `--maxlevel <N>`\n" +
+          "`--iv` `--level` `--dex` `--recent` `--sort <option>`"
       },
       {
         name: "━━━ 🧬 Evolution & Pokédex ━━━",
         value:
-          "`c!evolve` — Evolve your active Pokémon\n" +
-          "`c!dex <name/id>` — Pokédex entry (Normal/Shiny/Mega/G-Max tabs)"
+          "`c!evolve [#]` — Evolve a Pokémon (handles branched choices)\n" +
+          "`c!dex <name/id>` — Pokédex entry (Normal/Shiny/Evo/Mega/G-Max)"
       }
     ]
   },
@@ -65,11 +65,12 @@ const PAGES = [
       {
         name: "━━━ 🥊 Battle Commands ━━━",
         value:
-          "`c!battle @user` — Challenge a trainer to 3v3 battle\n" +
-          "`c!battle ai` — Fight an AI trainer (3v3)\n" +
-          "`c!moves <#>` — View & equip moves for a Pokémon\n" +
-          "`c!moves set <slot> <move>` — Equip move to slot 1-4\n" +
-          "`c!moveinfo <move>` — Detailed move info"
+          "`c!battle @user` — Challenge a trainer to a 3v3 battle\n" +
+          "`c!battle ai` — Fight a smart AI trainer (3v3)\n" +
+          "`c!battle quit` — Forfeit the active battle in this channel\n" +
+          "`c!moves [#]` — View & quick-equip moves\n" +
+          "`c!moves [#] set <slot> <move>` — Equip move to slot 1–4\n" +
+          "`c!moveinfo <move>` — Detailed move stats & effects"
       },
       {
         name: "━━━ ✨ Special Forms in Battle ━━━",
@@ -91,16 +92,18 @@ const PAGES = [
         value:
           "`c!balance` — Check Cybercoin balance\n" +
           "`c!give @user <amount>` — Send Cybercoins to a user\n" +
-          "`c!daily` — Claim daily reward"
+          "`c!daily` — Claim daily reward\n" +
+          "`c!leaderboard [pokemon|balance|shiny]` — Top trainers"
       },
       {
         name: "━━━ 🛒 Shop ━━━",
         value:
-          "`c!shop` — Browse all available items\n" +
-          "`c!shop buy <item> [qty]` — Purchase an item\n" +
+          "`c!shop [battle|evolution|items]` — Browse the Cyber Shop\n" +
+          "`c!shop buy <item> [qty]` — Purchase items\n" +
           "`c!shop sell <item> [qty]` — Sell items for 50% Cybercoins\n" +
-          "`c!shop use <item> [pos]` — Use item on a Pokémon\n" +
-          "`c!shop hold <item> <#>` — Give item to Pokémon to hold (Mega Stone/G-Max Ring/Z-Ring)\n" +
+          "`c!shop use <item> [pos] [qty]` — Use Rare Candies, stones, or boosts\n" +
+          "`c!shop use nature mint [nature|stat] [pos]` — Set/roll nature\n" +
+          "`c!shop hold <item> <#>` — Hold Mega Stone / G-Max Ring / Z-Ring\n" +
           "`c!shop unhold <#>` — Remove held item\n" +
           "`c!inventory` — View your backpack & held items"
       }
@@ -113,19 +116,20 @@ const PAGES = [
       {
         name: "━━━ 🏬 Market ━━━",
         value:
-          "`c!market` — Browse all listings\n" +
+          "`c!market [flags]` — Browse listings (`c!market help` for all filters)\n" +
+          "`c!market info <id>` — Full IVs & details for a listing\n" +
           "`c!market list <#> <price>` — List Pokémon for sale\n" +
-          "`c!market buy <listing id>` — Buy a listed Pokémon\n" +
-          "`c!market remove <listing id>` — Remove your listing\n" +
-          "`c!market search <name>` — Search by Pokémon name"
+          "`c!market buy <id>` / `c!market unlist <id>` — Buy or unlist\n" +
+          "`c!market mine` — View your listings (`--shiny`, `--type`, `--miniv`, `--sort`)"
       },
       {
         name: "━━━ 🤝 Trading ━━━",
         value:
-          "`c!trade @user` — Initiate a trade\n" +
-          "`c!trade add <#>` — Add Pokémon to the trade\n" +
-          "`c!trade confirm` — Confirm the trade\n" +
-          "`c!trade cancel` — Cancel the trade"
+          "`c!trade @user` — Send a trade invite (`accept` / `decline`)\n" +
+          "`c!trade add <#>` / `c!trade remove <#>` — Manage offered Pokémon\n" +
+          "`c!trade coins <amount>` — Offer Cybercoins (`0` to clear)\n" +
+          "`c!trade info` — View current offers\n" +
+          "`c!trade confirm` / `c!trade cancel` — Finalize or cancel"
       }
     ]
   },
@@ -208,7 +212,7 @@ async function execute(message, args, spawns, prefix) {
   collector.on("collect", async i => {
     if (i.customId === "help_prev" && currentIndex > 0) currentIndex--;
     else if (i.customId === "help_next" && currentIndex < PAGES.length - 1) currentIndex++;
-    await i.update({ embeds: [buildEmbed(PAGES[currentIndex], currentIndex, prefix)], components: [buildRow(currentIndex)] });
+    await i.update({ embeds: [buildEmbed(PAGES[currentIndex], currentIndex, prefix)], components: [buildRow(currentIndex)] }).catch(() => {});
   });
 
   collector.on("end", async () => {

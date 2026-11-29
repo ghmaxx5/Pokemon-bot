@@ -1,51 +1,34 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonImage } = require("../data/pokemonLoader");
-const { capitalize, totalIV, getTypeEmoji, getStatBar, xpForLevel } = require("../utils/helpers");
-const { canMegaEvolve, canGmax, getMegaData, getGmaxData } = require("../data/mega");
+const { capitalize, speciesName, getRegion, totalIV, getTypeEmoji, getStatBar, xpForLevel } = require("../utils/helpers");
+const { getMegaData, getGmaxData } = require("../data/mega");
 const { getAvailableMoves } = require("../data/learnsets");
-
-function getRegion(pokemonId) {
-  if (pokemonId <= 151) return { name: "Kanto", gen: 1 };
-  if (pokemonId <= 251) return { name: "Johto", gen: 2 };
-  if (pokemonId <= 386) return { name: "Hoenn", gen: 3 };
-  if (pokemonId <= 493) return { name: "Sinnoh", gen: 4 };
-  if (pokemonId <= 649) return { name: "Unova", gen: 5 };
-  if (pokemonId <= 721) return { name: "Kalos", gen: 6 };
-  if (pokemonId <= 809) return { name: "Alola", gen: 7 };
-  if (pokemonId <= 905) return { name: "Galar", gen: 8 };
-  return { name: "Paldea", gen: 9 };
-}
-
+const { getMoveByName } = require("../data/moves");
 const { getRarityInfo } = require("../data/rarity");
-const { NATURE_MODIFIERS } = require("../data/natures");
+const { formatNature } = require("../data/natures");
+const { SHOP_ITEMS } = require("../data/shopItems");
 
 async function buildEmbed(p, data, position, total, prefix) {
   const iv = totalIV({ hp: p.iv_hp, atk: p.iv_atk, def: p.iv_def, spatk: p.iv_spatk, spdef: p.iv_spdef, spd: p.iv_spd });
   const xpNeeded = xpForLevel(p.level);
   const shinyText = p.shiny ? "✨ " : "";
   const favText = p.favorite ? " ❤️" : "";
-  const pokeName = p.nickname || capitalize(data.displayName || data.name);
+  const pokeName = p.nickname || speciesName(data, p.pokemon_id);
   const rarity = getRarityInfo(data);
 
   const typeStr = data.types.map(t => `${getTypeEmoji(t)} ${capitalize(t)}`).join(" | ");
-  const region = data.region ? { name: data.region, gen: "?" } : getRegion(p.pokemon_id);
+  const region = data.region ? { name: data.region, gen: "?" } : getRegion(data.baseForm || p.pokemon_id);
 
-  const xpPct = Math.round((p.xp / xpNeeded) * 20);
+  const xpPct = Math.max(0, Math.min(20, xpNeeded > 0 ? Math.round(((p.xp || 0) / xpNeeded) * 20) : 0));
   const xpBar = "█".repeat(xpPct) + "░".repeat(20 - xpPct);
 
   let heldItemStr = "None";
-  if (p.held_item === "mega_stone") heldItemStr = "💎 Mega Stone";
-  else if (p.held_item === "gmax_ring") heldItemStr = "💍 Gigantamax Ring";
-  else if (p.held_item === "z_ring") heldItemStr = "⚡ Z-Ring";
-  else if (p.held_item === "hand_held_color_pouch") heldItemStr = "🎨 Hand-held Color Pouch *(bound)*";
+  if (p.held_item === "hand_held_color_pouch") heldItemStr = "🎨 Hand-held Color Pouch *(bound)*";
+  else if (p.held_item && SHOP_ITEMS[p.held_item]) heldItemStr = `${SHOP_ITEMS[p.held_item].emoji} ${SHOP_ITEMS[p.held_item].name}`;
+  else if (p.held_item) heldItemStr = p.held_item;
 
-  const mod = NATURE_MODIFIERS[p.nature];
-  let natureStr = p.nature || "Hardy";
-  if (mod && mod.up && mod.down) {
-    const upMap = { atk: "Atk", def: "Def", spatk: "SpA", spdef: "SpD", spd: "Spd" };
-    natureStr += ` (▲${upMap[mod.up] || mod.up} ▼${upMap[mod.down] || mod.down})`;
-  }
+  const natureStr = formatNature(p.nature);
 
   const megaData = getMegaData(p.pokemon_id);
   const gmaxData = getGmaxData(p.pokemon_id);
@@ -58,7 +41,7 @@ async function buildEmbed(p, data, position, total, prefix) {
   if (equippedMoves.length > 0) {
     const available = getAvailableMoves(data.types, p.level, p.pokemon_id);
     moveStr = equippedMoves.map(name => {
-      const m = available.find(a => a.name === name);
+      const m = available.find(a => a.name === name) || getMoveByName(name);
       const emoji = m ? getTypeEmoji(m.type) : "❓";
       return `${emoji} **${name}**${m ? ` — ${m.power || "—"}pw / ${m.accuracy}%` : ""}`;
     }).join("\n");
@@ -144,13 +127,15 @@ async function execute(message, args, spawns, prefix) {
   let startId;
   if (args.length > 0 && args[0].toLowerCase() === "latest") {
     startId = pokemonIds[pokemonIds.length - 1];
-  } else if (args.length > 0 && !isNaN(args[0])) {
-    const position = parseInt(args[0]);
+  } else if (args.length > 0 && /^\d+$/.test(args[0])) {
+    const position = parseInt(args[0], 10);
     if (position >= 1 && position <= total) {
       startId = pokemonIds[position - 1];
     } else {
       return message.reply("Invalid Pokemon position number.");
     }
+  } else if (args.length > 0) {
+    return message.reply("Invalid Pokemon position number.");
   } else {
     startId = user.rows[0].selected_pokemon_id || pokemonIds[0];
   }
@@ -186,14 +171,14 @@ async function execute(message, args, spawns, prefix) {
 
     if (dir === "prev" && currentIndex > 0) currentIndex--;
     else if (dir === "next" && currentIndex < total - 1) currentIndex++;
-    else { await interaction.deferUpdate(); return; }
+    else { await interaction.deferUpdate().catch(() => {}); return; }
 
     const entry = await fetchAndBuild(currentIndex);
-    if (!entry) { await interaction.deferUpdate(); return; }
+    if (!entry) { await interaction.deferUpdate().catch(() => {}); return; }
 
     const newEmbed = await buildEmbed(entry.p, entry.data, currentIndex + 1, total, prefix);
     const newRow = buildRow(currentIndex + 1, total, entry.dbId);
-    await interaction.update({ embeds: [newEmbed], components: [newRow] });
+    await interaction.update({ embeds: [newEmbed], components: [newRow] }).catch(() => {});
   });
 
   collector.on("end", async () => {

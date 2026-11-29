@@ -1,7 +1,9 @@
 const { EmbedBuilder } = require("discord.js");
 const { pool } = require("../database");
-const { getPokemonById, getPokemonImage } = require("../data/pokemonLoader");
-const { generateIVs, randomNature, totalIV, capitalize } = require("../utils/helpers");
+const { getPokemonById, getPokemonImage, stripFormSuffix } = require("../data/pokemonLoader");
+const { generateIVs, randomNature, totalIV, speciesName } = require("../utils/helpers");
+const { getRarityInfo } = require("../data/rarity");
+const { formatNature } = require("../data/natures");
 
 const BASE_SHINY_RATE = 1 / 4096;
 const BOOSTED_SHINY_RATE = 1 / 2048;
@@ -28,12 +30,19 @@ async function execute(message, args, spawns, prefix) {
   const pokemonInfo = getPokemonById(spawn.pokemonId);
   if (!pokemonInfo) return;
 
-  // Build accepted name variants — spaces, dashes, displayName all accepted
+  // Build accepted name variants — spaces, dashes, base species form, displayName all accepted
   const addVariants = (set, name) => {
-    const n = name.toLowerCase();
+    const n = String(name || "").toLowerCase().trim();
+    if (!n) return;
     set.add(n);
     set.add(n.replace(/-/g, " "));
     set.add(n.replace(/\s+/g, "-"));
+    const strippedForm = stripFormSuffix(n);
+    if (strippedForm !== n) {
+      set.add(strippedForm);
+      set.add(strippedForm.replace(/-/g, " "));
+      set.add(strippedForm.replace(/\s+/g, "-"));
+    }
   };
   const acceptedSet = new Set();
   addVariants(acceptedSet, pokemonInfo.name);
@@ -47,48 +56,30 @@ async function execute(message, args, spawns, prefix) {
     const stripped = pokemonInfo.displayName.toLowerCase().replace(/[()]/g, "").replace(/\s+/g, " ").trim();
     addVariants(acceptedSet, stripped);
   }
-  const acceptedNames = Array.from(acceptedSet);
 
-  const masterBall = await pool.query(
-    "SELECT quantity FROM user_inventory WHERE user_id = $1 AND item_id = 'master_ball' AND quantity > 0",
-    [userId]
-  );
-  const hasMasterBall = masterBall.rows.length > 0 && masterBall.rows[0].quantity > 0;
   const usingMasterBall = guess === "master ball" || guess === "masterball";
-
-  if (usingMasterBall) {
-    if (!hasMasterBall) {
-      return message.reply(`You don't have a Master Ball! Buy one from the shop with \`${prefix}shop buy master ball\`.`);
-    }
-    await pool.query("UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = 'master_ball'", [userId]);
-    await pool.query("DELETE FROM user_inventory WHERE user_id = $1 AND item_id = 'master_ball' AND quantity <= 0", [userId]);
-  } else if (!acceptedNames.includes(guess)) {
+  if (!usingMasterBall && !acceptedSet.has(guess)) {
     return message.reply("That is not the right Pokemon!");
   }
 
-  spawns.delete(channelId);
-
-  const shinyCharm = await pool.query(
-    "SELECT id, uses_left FROM user_boosts WHERE user_id = $1 AND boost_type = 'shiny_charm' AND uses_left > 0 ORDER BY id LIMIT 1",
-    [userId]
-  );
-  let shinyRate = BASE_SHINY_RATE;
-  let usedCharm = false;
-  if (shinyCharm.rows.length > 0) {
-    shinyRate = BOOSTED_SHINY_RATE;
-    usedCharm = true;
-    const newUses = shinyCharm.rows[0].uses_left - 1;
-    if (newUses <= 0) {
-      await pool.query("DELETE FROM user_boosts WHERE id = $1", [shinyCharm.rows[0].id]);
-    } else {
-      await pool.query("UPDATE user_boosts SET uses_left = $1 WHERE id = $2", [newUses, shinyCharm.rows[0].id]);
+  if (usingMasterBall) {
+    const masterBall = await pool.query(
+      "SELECT quantity FROM user_inventory WHERE user_id = $1 AND item_id = 'master_ball' AND quantity > 0",
+      [userId]
+    );
+    if (masterBall.rows.length === 0 || masterBall.rows[0].quantity <= 0) {
+      return message.reply(`You don't have a Master Ball! Buy one from the shop with \`${prefix}shop buy master ball\`.`);
     }
   }
 
+  // Re-check spawn ownership synchronously after any awaits to prevent double-catches
+  if (spawns.get(channelId) !== spawn) {
+    return message.reply("Too late — someone else just caught that Pokémon!");
+  }
+  spawns.delete(channelId);
+
   const ivs = spawn.ivs || generateIVs();
   const nature = randomNature();
-  // forceShiny from admin spawnwild overrides normal shiny roll
-  const shiny = spawn.forceShiny ? true : Math.random() < shinyRate;
   // Event Pokemon are always caught at level 100
   const level = pokemonInfo.isEventPokemon ? 100 : Math.floor(Math.random() * 30) + 1;
 
@@ -105,39 +96,81 @@ async function execute(message, args, spawns, prefix) {
     heldItem = "hand_held_color_pouch";
   }
 
-  const result = await pool.query(
-    `INSERT INTO pokemon (user_id, pokemon_id, level, xp, shiny, iv_hp, iv_atk, iv_def, iv_spatk, iv_spdef, iv_spd, nature, original_owner, move1, move2, move3, move4, held_item)
-     VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id`,
-    [userId, spawn.pokemonId, level, shiny, ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, nature, userId, move1, move2, move3, move4, heldItem]
-  );
+  let shiny = false;
+  let usedCharm = false;
+  let charmUsesRemaining = 0;
 
-  await pool.query(
-    "INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    [userId, spawn.pokemonId]
-  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    if (usingMasterBall) {
+      const mb = await client.query(
+        "SELECT quantity FROM user_inventory WHERE user_id = $1 AND item_id = 'master_ball' FOR UPDATE",
+        [userId]
+      );
+      if (mb.rows.length === 0 || mb.rows[0].quantity < 1) {
+        await client.query("ROLLBACK");
+        if (!spawns.has(channelId)) spawns.set(channelId, spawn);
+        return message.reply(`You don't have a Master Ball! Buy one from the shop with \`${prefix}shop buy master ball\`.`);
+      }
+      await client.query("UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = 'master_ball'", [userId]);
+      await client.query("DELETE FROM user_inventory WHERE user_id = $1 AND item_id = 'master_ball' AND quantity <= 0", [userId]);
+    }
+
+    const shinyCharm = await client.query(
+      "SELECT id, uses_left FROM user_boosts WHERE user_id = $1 AND boost_type = 'shiny_charm' AND uses_left > 0 ORDER BY id LIMIT 1 FOR UPDATE",
+      [userId]
+    );
+    let shinyRate = BASE_SHINY_RATE;
+    if (shinyCharm.rows.length > 0) {
+      shinyRate = BOOSTED_SHINY_RATE;
+      usedCharm = true;
+      charmUsesRemaining = shinyCharm.rows[0].uses_left - 1;
+      if (charmUsesRemaining <= 0) {
+        await client.query("DELETE FROM user_boosts WHERE id = $1", [shinyCharm.rows[0].id]);
+      } else {
+        await client.query("UPDATE user_boosts SET uses_left = $1 WHERE id = $2", [charmUsesRemaining, shinyCharm.rows[0].id]);
+      }
+    }
+
+    shiny = spawn.forceShiny ? true : Math.random() < shinyRate;
+
+    await client.query(
+      `INSERT INTO pokemon (user_id, pokemon_id, level, xp, shiny, iv_hp, iv_atk, iv_def, iv_spatk, iv_spdef, iv_spd, nature, original_owner, move1, move2, move3, move4, held_item)
+       VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id`,
+      [userId, spawn.pokemonId, level, shiny, ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, nature, userId, move1, move2, move3, move4, heldItem]
+    );
+
+    await client.query(
+      "INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [userId, spawn.pokemonId]
+    );
+
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (!spawns.has(channelId)) spawns.set(channelId, spawn);
+    console.error("Catch transaction failed:", err);
+    return message.reply("Something went wrong while catching — please try again!");
+  } finally {
+    client.release();
+  }
 
   const iv = totalIV(ivs);
   const shinyText = shiny ? "✨ ***SHINY*** ✨ " : "";
-  const pokeName = pokemonInfo.displayName || capitalize(pokemonInfo.name);
-
-  const { getRarityInfo } = require("../data/rarity");
-  const { NATURE_MODIFIERS } = require("../data/natures");
+  const pokeName = speciesName(pokemonInfo, spawn.pokemonId);
   const rarity = getRarityInfo(pokemonInfo);
-  const mod = NATURE_MODIFIERS[nature];
-  let natureStr = nature;
-  if (mod && mod.up && mod.down) {
-    const upMap = { atk: "Atk", def: "Def", spatk: "SpA", spdef: "SpD", spd: "Spd" };
-    natureStr += ` (▲${upMap[mod.up] || mod.up} ▼${upMap[mod.down] || mod.down})`;
-  }
+  const natureStr = formatNature(nature);
 
   let desc = `${message.author} caught a ${shinyText}**Level ${level} ${pokeName}**!\n\n` +
     `**IV:** ${iv}%\n**Nature:** ${natureStr}\n**Rarity:** ${rarity.emoji} ${rarity.label}`;
   if (pokemonInfo.isEventPokemon) {
     desc += `\n🎨 **Held Item:** Hand-held Color Pouch auto-equipped!`;
-    desc += `\n✦ **Moves:** ${[move1,move2,move3,move4].filter(Boolean).join(" | ")}`;
+    desc += `\n✦ **Moves:** ${[move1, move2, move3, move4].filter(Boolean).join(" | ")}`;
   }
   if (usingMasterBall) desc = `🟣 **Master Ball used!**\n\n` + desc;
-  if (usedCharm) desc += `\n✨ *Shiny Charm active (${shinyCharm.rows[0].uses_left - 1} uses left)*`;
+  if (usedCharm) desc += `\n✨ *Shiny Charm active (${charmUsesRemaining} uses left)*`;
 
   const embed = new EmbedBuilder()
     .setTitle(`${shinyText}${usingMasterBall ? "🟣 " : ""}Congratulations!`)

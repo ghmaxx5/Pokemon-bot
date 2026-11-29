@@ -1,8 +1,8 @@
 const { EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder } = require("discord.js");
 const { pool } = require("../database");
 const { STARTER_REGIONS } = require("../data/starters");
-const { getPokemonImage } = require("../data/pokemonLoader");
-const { generateIVs, randomNature, totalIV } = require("../utils/helpers");
+const { getPokemonById, getPokemonImage } = require("../data/pokemonLoader");
+const { generateIVs, randomNature, totalIV, speciesName } = require("../utils/helpers");
 
 async function execute(message, args, spawns, prefix) {
   const userId = message.author.id;
@@ -67,7 +67,7 @@ async function execute(message, args, spawns, prefix) {
         .addOptions(starterOptions)
     );
 
-    await regionInteraction.update({ embeds: [starterEmbed], components: [starterRow] });
+    await regionInteraction.update({ embeds: [starterEmbed], components: [starterRow] }).catch(() => {});
 
     const starterCollector = reply.createMessageComponentCollector({
       filter: (i) => i.user.id === userId && i.customId === "starter_select",
@@ -76,33 +76,59 @@ async function execute(message, args, spawns, prefix) {
     });
 
     starterCollector.on("collect", async (interaction) => {
-      const pokemonId = parseInt(interaction.values[0].replace("starter_", ""));
+      const pokemonId = parseInt(interaction.values[0].replace("starter_", ""), 10);
       const ivs = generateIVs();
       const nature = randomNature();
 
-      await pool.query(
-        `INSERT INTO users (user_id, username, started, balance) VALUES ($1, $2, TRUE, 1000)
-         ON CONFLICT (user_id) DO UPDATE SET started = TRUE, balance = 1000`,
-        [userId, message.author.username]
-      );
+      const client = await pool.connect();
+      let alreadyStarted = false;
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `INSERT INTO users (user_id, username, started, balance) VALUES ($1, $2, FALSE, 0) ON CONFLICT (user_id) DO NOTHING`,
+          [userId, message.author.username]
+        );
+        const claim = await client.query(
+          `UPDATE users SET username = $2, started = TRUE, balance = 1000 WHERE user_id = $1 AND started = FALSE RETURNING user_id`,
+          [userId, message.author.username]
+        );
+        if (claim.rows.length === 0) {
+          alreadyStarted = true;
+          await client.query("ROLLBACK");
+        } else {
+          const result = await client.query(
+            `INSERT INTO pokemon (user_id, pokemon_id, level, xp, shiny, iv_hp, iv_atk, iv_def, iv_spatk, iv_spdef, iv_spd, nature, original_owner)
+             VALUES ($1, $2, 5, 0, FALSE, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+            [userId, pokemonId, ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, nature, userId]
+          );
 
-      const result = await pool.query(
-        `INSERT INTO pokemon (user_id, pokemon_id, level, xp, shiny, iv_hp, iv_atk, iv_def, iv_spatk, iv_spdef, iv_spd, nature, original_owner)
-         VALUES ($1, $2, 5, 0, FALSE, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-        [userId, pokemonId, ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, nature, userId]
-      );
+          await client.query("UPDATE users SET selected_pokemon_id = $1 WHERE user_id = $2", [result.rows[0].id, userId]);
+          await client.query("INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [userId, pokemonId]);
+          await client.query("COMMIT");
+        }
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        console.error("Starter selection failed:", err);
+        return interaction.update({ content: "Something went wrong while starting your journey — please try again.", embeds: [], components: [] }).catch(() => {});
+      } finally {
+        client.release();
+      }
 
-      await pool.query("UPDATE users SET selected_pokemon_id = $1 WHERE user_id = $2", [result.rows[0].id, userId]);
-      await pool.query("INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [userId, pokemonId]);
+      if (alreadyStarted) {
+        return interaction.update({
+          content: `You have already started your journey! Use \`${prefix}pokemon\` to view your collection.`,
+          embeds: [],
+          components: []
+        }).catch(() => {});
+      }
 
-      const { getPokemonById } = require("../data/pokemonLoader");
       const pokemonInfo = getPokemonById(pokemonId);
       const iv = totalIV(ivs);
 
       const confirmEmbed = new EmbedBuilder()
         .setTitle("Congratulations, Trainer!")
         .setDescription(
-          `You chose **${pokemonInfo ? pokemonInfo.name.charAt(0).toUpperCase() + pokemonInfo.name.slice(1) : `Pokemon #${pokemonId}`}** as your starter!\n\n` +
+          `You chose **${speciesName(pokemonInfo, pokemonId)}** as your starter!\n\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
           `**Level:** 5\n**IV:** ${iv}%\n**Nature:** ${nature}\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
@@ -112,7 +138,13 @@ async function execute(message, args, spawns, prefix) {
         .setThumbnail(getPokemonImage(pokemonId))
         .setColor(0x2ecc71);
 
-      await interaction.update({ embeds: [confirmEmbed], components: [] });
+      await interaction.update({ embeds: [confirmEmbed], components: [] }).catch(() => {});
+    });
+
+    starterCollector.on("end", (collected) => {
+      if (collected.size === 0) {
+        reply.edit({ components: [], content: `Starter selection timed out. Use \`${prefix}start\` again.` }).catch(() => {});
+      }
     });
   });
 

@@ -5,6 +5,24 @@ let pokemonData = null;
 let pokemonByName = null;
 let spawnPicker = null;
 
+// Default-form PokeAPI suffixes so species names like "giratina", "aegislash",
+// "mimikyu", "deoxys", "urshifu", and evolution targets like "maushold" resolve.
+const FORM_SUFFIXES = [
+  "-normal", "-plant", "-altered", "-land", "-red-striped", "-standard",
+  "-incarnate", "-ordinary", "-aria", "-male", "-shield", "-average",
+  "-50", "-baile", "-midday", "-solo", "-red-meteor", "-disguised",
+  "-amped", "-ice", "-full-belly", "-single-strike", "-green-plumage",
+  "-zero", "-curly", "-two-segment", "-family-of-four"
+];
+
+function stripFormSuffix(name) {
+  const n = String(name || "").toLowerCase().trim();
+  for (const suffix of FORM_SUFFIXES) {
+    if (n.endsWith(suffix)) return n.slice(0, -suffix.length);
+  }
+  return n;
+}
+
 function loadPokemonData() {
   if (pokemonData) return pokemonData;
   const raw = fs.readFileSync(path.join(__dirname, "pokemon.json"), "utf8");
@@ -18,6 +36,12 @@ function loadPokemonData() {
     pokemonByName.set(nameLower, p);
     // Index with spaces instead of dashes
     pokemonByName.set(nameLower.replace(/-/g, " "), p);
+    // Index base species name when PokeAPI encodes the default form as a suffix
+    const baseAlias = stripFormSuffix(nameLower);
+    if (baseAlias !== nameLower && !pokemonByName.has(baseAlias)) {
+      pokemonByName.set(baseAlias, p);
+      pokemonByName.set(baseAlias.replace(/-/g, " "), p);
+    }
     // Index displayName variants if present
     if (p.displayName) {
       const dl = p.displayName.toLowerCase();
@@ -114,5 +138,6 @@ function getPokemonImage(id, shiny = false) {
 module.exports = {
   loadPokemonData, getPokemonById, getPokemonByName,
   getRandomPokemon, getRandomPokemonOfRarity, getRandomEventPokemon,
-  searchPokemon, getAllPokemon, getPokemonImage
+  searchPokemon, getAllPokemon, getPokemonImage,
+  FORM_SUFFIXES, stripFormSuffix
 };

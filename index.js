@@ -30,15 +30,15 @@ PatchedEmbedBuilder.prototype.toJSON = function() {
     const requesterText = `Requested by ${requester.username}`;
     const currentFooter = data.footer?.text || "";
     if (!currentFooter.includes(requesterText)) {
-      const newFooter = currentFooter 
-        ? `${currentFooter} • ${requesterText}` 
+      const combined = currentFooter
+        ? `${currentFooter} • ${requesterText}`
         : requesterText;
       data.footer = {
-        text: newFooter,
-        icon_url: requester.displayAvatarURL({ dynamic: true })
+        text: combined.slice(0, 2048),
+        icon_url: data.footer?.icon_url || requester.displayAvatarURL({ forceStatic: false })
       };
     }
-    data.timestamp = new Date().toISOString();
+    if (!data.timestamp) data.timestamp = new Date().toISOString();
   }
   return data;
 };
@@ -63,10 +63,10 @@ const {
   getRandomEventPokemon,
   getPokemonImage,
 } = require("./src/data/pokemonLoader");
-const { xpForLevel, capitalize, getTypeEmoji } = require("./src/utils/helpers");
-const { getNewMovesAtLevel } = require("./src/data/learnsets");
+const { capitalize } = require("./src/utils/helpers");
 const { generateSpawnImage } = require("./src/utils/spawnImage");
 const { seedFrom } = require("./src/utils/scene");
+const { getPrefix, getSpawnChannels, getBanStatus } = require("./src/utils/configCache");
 
 // Increase undici connect timeout to handle network lag in virtualized containers
 const undici = require("undici");
@@ -167,60 +167,13 @@ for (const name of commands.keys()) aliases.delete(name);
 
 console.log(`Loaded ${commands.size} commands`);
 
-async function getPrefix(guildId) {
-  try {
-    const result = await pool.query(
-      "SELECT prefix FROM server_config WHERE guild_id = $1",
-      [guildId],
-    );
-    return result.rows.length > 0 ? result.rows[0].prefix : DEFAULT_PREFIX;
-  } catch {
-    return DEFAULT_PREFIX;
-  }
-}
-
-async function getSpawnChannels(guildId) {
-  try {
-    // First check new multi-channel table
-    const multi = await pool.query(
-      "SELECT channel_id FROM spawn_channels WHERE guild_id = $1",
-      [guildId]
-    );
-    if (multi.rows.length > 0) {
-      return multi.rows.map(r => r.channel_id);
-    }
-    // Fall back to legacy single spawn_channel_id in server_config
-    const legacy = await pool.query(
-      "SELECT spawn_channel_id FROM server_config WHERE guild_id = $1",
-      [guildId]
-    );
-    if (legacy.rows.length > 0 && legacy.rows[0].spawn_channel_id) {
-      return [legacy.rows[0].spawn_channel_id];
-    }
-    return []; // empty = all channels
-  } catch {
-    return [];
-  }
-}
-
-client.once("ready", async () => {
-  console.log(`Bot is online as ${client.user.tag}`);
-  loadPokemonData();
-  await initDatabase();
-  console.log("Pokemon data loaded and database initialized");
-
-  client.user.setPresence({
-    activities: [{ name: "c!help | Catch Pokemon!", type: 3 }],
-    status: "online",
-  });
-});
-
 // Admin wild spawn — registers Pokemon in spawns map so anyone can c!catch it
 client.on("adminWildSpawn", (channelId, pokemonId) => {
-  spawns.set(channelId, { pokemonId, spawnedAt: Date.now() });
+  const entry = { pokemonId, spawnedAt: Date.now() };
+  spawns.set(channelId, entry);
   // Auto-despawn after 5 minutes if uncaught
   setTimeout(() => {
-    if (spawns.has(channelId) && spawns.get(channelId).pokemonId === pokemonId) {
+    if (spawns.get(channelId) === entry) {
       spawns.delete(channelId);
     }
   }, 5 * 60 * 1000);
@@ -268,13 +221,10 @@ client.on("messageCreate", async (message) => {
       commands.get(commandName) || commands.get(aliases.get(commandName));
     if (!command) return;
 
-    // Check if the user is banned
-    const banCheck = await pool.query(
-      "SELECT banned, ban_reason FROM users WHERE user_id = $1",
-      [message.author.id]
-    );
-    if (banCheck.rows.length > 0 && banCheck.rows[0].banned) {
-      const reason = banCheck.rows[0].ban_reason || "No reason specified.";
+    // Check if the user is banned (short-TTL cache, invalidated by adminServer)
+    const banStatus = await getBanStatus(message.author.id);
+    if (banStatus.banned) {
+      const reason = (banStatus.banReason || "No reason specified.").slice(0, 1024);
       const banEmbed = new EmbedBuilder()
         .setTitle("Account Suspended")
         .setDescription("Your account was found to be in violation of the Cybermon Terms of Service and has been blacklisted from Cybermon.")
@@ -283,7 +233,7 @@ client.on("messageCreate", async (message) => {
           { name: "Appeals", value: "If, after reading and understanding the reason provided above, you believe your account was suspended in error, and that you did not violate the Terms of Service, you may submit a Bot Suspension Appeal to request a re-review of your case." }
         )
         .setColor(0xff3333);
-      
+
       message.reply({ embeds: [banEmbed] }).catch(() => {});
       return;
     }
@@ -333,7 +283,6 @@ async function handleXP(message) {
 
 async function handleSpawning(message) {
   const guildId = message.guild.id;
-  const prefix = await getPrefix(guildId);
 
   // Count messages per GUILD — chatting in ANY channel counts toward spawn
   const guildCount = (messageCounts.get(guildId) || 0) + 1;
@@ -346,6 +295,8 @@ async function handleSpawning(message) {
   if (Date.now() - lastSpawn < SPAWN_COOLDOWN) return;
   spawnCooldowns.set(guildId, Date.now());
 
+  const prefix = await getPrefix(guildId);
+
   // Get configured spawn channels
   const spawnChannelIds = await getSpawnChannels(guildId);
   let targetChannels = [];
@@ -354,7 +305,7 @@ async function handleSpawning(message) {
   } else {
     for (const chId of spawnChannelIds) {
       const ch = message.guild.channels.cache.get(chId);
-      if (ch) targetChannels.push(ch);
+      if (ch && ch.isTextBased()) targetChannels.push(ch);
     }
     if (targetChannels.length === 0) targetChannels = [message.channel];
   }
@@ -375,7 +326,7 @@ async function handleSpawning(message) {
       .setDescription(
         chIsEvent
           ? `A rare **${chDisplayName}** appeared during the **${chPokemon.eventName || "Special Event"}**!\nType \`${prefix}catch ${chPokemon.name.replace(/-/g, " ")}\` to catch it!`
-          : `Guess the Pokemon and type \`${prefix}catch <n>\` to catch it!`
+          : `Guess the Pokemon and type \`${prefix}catch <name>\` to catch it!`
       )
       .setColor(chIsEvent ? 0xf72585 : 0xff6600)
       .setFooter({ text: chIsEvent ? "🎨 Event spawn — extra rare!" : `Use ${prefix}hint for a hint!` });
@@ -393,10 +344,11 @@ async function handleSpawning(message) {
       chEmbed.setImage(chImage);
     }
 
-    spawns.set(ch.id, { pokemonId: chPokemon.id, spawnedAt: Date.now() });
+    const spawnEntry = { pokemonId: chPokemon.id, spawnedAt: Date.now() };
+    spawns.set(ch.id, spawnEntry);
     ch.send({ embeds: [chEmbed], files }).catch(() => {});
     setTimeout(() => {
-      if (spawns.has(ch.id) && spawns.get(ch.id).pokemonId === chPokemon.id) {
+      if (spawns.get(ch.id) === spawnEntry) {
         spawns.delete(ch.id);
         ch.send(`The wild **${chDisplayName}** fled!`).catch(() => {});
       }

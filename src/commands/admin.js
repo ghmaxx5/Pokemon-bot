@@ -251,7 +251,8 @@ async function execute(message, args, spawns, prefix) {
       const ivTotal = ((ivs.hp + ivs.atk + ivs.def + ivs.spatk + ivs.spdef + ivs.spd) / 186 * 100).toFixed(1);
 
       const channelId = message.channel.id;
-      spawns.set(channelId, { pokemonId: pokemonData.id, spawnedAt: Date.now(), forceShiny, ivs });
+      const spawnEntry = { pokemonId: pokemonData.id, spawnedAt: Date.now(), forceShiny, ivs };
+      spawns.set(channelId, spawnEntry);
 
       const isEvent = pokemonData.isEventPokemon;
       const image = getPokemonImage(pokemonData.id); // always show normal image in spawn embed (shiny revealed on catch)
@@ -275,7 +276,7 @@ async function execute(message, args, spawns, prefix) {
       await message.channel.send({ embeds: [embed] });
 
       setTimeout(() => {
-        if (spawns.has(channelId) && spawns.get(channelId).pokemonId === pokemonData.id) {
+        if (spawns.get(channelId) === spawnEntry) {
           spawns.delete(channelId);
           message.channel.send(`The wild **${displayName}** fled!`).catch(() => {});
         }
@@ -305,22 +306,29 @@ async function execute(message, args, spawns, prefix) {
       );
     }
 
-    const pokemonName = nonMentionArgs[0].toLowerCase();
-    const pokemonData = getPokemonByName(pokemonName);
-    if (!pokemonData) {
-      return message.reply(`Pokemon **${pokemonName}** not found! Check the name and try again.`);
-    }
-
     let ivPct = null;
-    let level = pokemonData.isEventPokemon ? 100 : 1;
+    let level = null;
     let shiny = false;
-
-    for (let i = 1; i < nonMentionArgs.length; i++) {
-      const arg = nonMentionArgs[i].toLowerCase();
-      if (arg === "shiny") shiny = true;
-      else if (ivPct === null && !isNaN(arg)) ivPct = Math.min(100, Math.max(0, parseFloat(arg)));
-      else if (!isNaN(arg)) level = Math.min(100, Math.max(1, parseInt(arg)));
+    const directTokens = [...nonMentionArgs];
+    const trailingNums = [];
+    while (directTokens.length > 0) {
+      const last = directTokens[directTokens.length - 1].toLowerCase();
+      if (last === "shiny") { shiny = true; directTokens.pop(); }
+      else if (!isNaN(last)) { trailingNums.unshift(parseFloat(directTokens.pop())); }
+      else break;
     }
+    if (trailingNums.length >= 1) ivPct = Math.min(100, Math.max(0, trailingNums[0]));
+    if (trailingNums.length >= 2) level = Math.min(100, Math.max(1, Math.floor(trailingNums[1])));
+
+    let pokemonData = null;
+    for (let len = directTokens.length; len >= 1; len--) {
+      const found = getPokemonByName(directTokens.slice(0, len).join(" "));
+      if (found) { pokemonData = found; break; }
+    }
+    if (!pokemonData) {
+      return message.reply(`Pokemon **${nonMentionArgs.join(" ")}** not found! Check the name and try again.`);
+    }
+    if (level === null) level = pokemonData.isEventPokemon ? 100 : 1;
 
     let ivs;
     if (ivPct !== null) {

@@ -52,7 +52,7 @@ const MOVES = {
   ],
   water: [
     { name: "Water Gun",  type: "water", power: 40,  accuracy: 100, category: "special",  pp: 25 },
-    { name: "Waterfall",  type: "water", power: 80,  accuracy: 100, category: "physical", pp: 15 },
+    { name: "Waterfall",  type: "water", power: 80,  accuracy: 100, category: "physical", pp: 15, effect: { flinch: true, chance: 20 } },
     { name: "Scald",      type: "water", power: 80,  accuracy: 100, category: "special",  pp: 15, effect: { status: "burn", chance: 30 } },
     { name: "Surf",       type: "water", power: 90,  accuracy: 100, category: "special",  pp: 15 },
     { name: "Aqua Tail",  type: "water", power: 90,  accuracy: 90,  category: "physical", pp: 10 },
@@ -112,7 +112,7 @@ const MOVES = {
   flying: [
     { name: "Gust",           type: "flying", power: 40,  accuracy: 100, category: "special",  pp: 35 },
     { name: "Aerial Ace",     type: "flying", power: 60,  accuracy: 100, category: "physical", pp: 20, neverMiss: true },
-    { name: "Air Slash",      type: "flying", power: 75,  accuracy: 95,  category: "special",  pp: 15 },
+    { name: "Air Slash",      type: "flying", power: 75,  accuracy: 95,  category: "special",  pp: 15, effect: { flinch: true, chance: 30 } },
     { name: "Hurricane",      type: "flying", power: 110, accuracy: 70,  category: "special",  pp: 10, effect: { status: "confuse", chance: 30 } },
     { name: "Brave Bird",     type: "flying", power: 120, accuracy: 100, category: "physical", pp: 15, effect: { recoil: 0.33 } },
     { name: "Dragon Ascent",  type: "flying", power: 120, accuracy: 100, category: "physical", pp: 5,  effect: { boost: { def: -1, spdef: -1 }, target: "self", chance: 100 } },
@@ -121,7 +121,7 @@ const MOVES = {
   psychic: [
     { name: "Confusion",        type: "psychic", power: 50,  accuracy: 100, category: "special",  pp: 25, effect: { status: "confuse", chance: 10 } },
     { name: "Psyshock",         type: "psychic", power: 80,  accuracy: 100, category: "special",  pp: 10, effect: { defensiveStat: "def" } },
-    { name: "Zen Headbutt",     type: "psychic", power: 80,  accuracy: 90,  category: "physical", pp: 15 },
+    { name: "Zen Headbutt",     type: "psychic", power: 80,  accuracy: 90,  category: "physical", pp: 15, effect: { flinch: true, chance: 20 } },
     { name: "Psychic",          type: "psychic", power: 90,  accuracy: 100, category: "special",  pp: 10, effect: { boost: { spdef: -1 }, target: "foe", chance: 10 } },
     { name: "Chromatic Burst",  type: "psychic", power: 95,  accuracy: 100, category: "special",  pp: 10, isSignature: true },
     { name: "Future Sight",     type: "psychic", power: 120, accuracy: 100, category: "special",  pp: 10 },
@@ -138,7 +138,7 @@ const MOVES = {
   ],
   rock: [
     { name: "Rock Throw",  type: "rock", power: 50,  accuracy: 90, category: "physical", pp: 15 },
-    { name: "Rock Slide",  type: "rock", power: 75,  accuracy: 90, category: "physical", pp: 10 },
+    { name: "Rock Slide",  type: "rock", power: 75,  accuracy: 90, category: "physical", pp: 10, effect: { flinch: true, chance: 30 } },
     { name: "Power Gem",   type: "rock", power: 80,  accuracy: 100, category: "special", pp: 20 },
     { name: "Stone Edge",  type: "rock", power: 100, accuracy: 80, category: "physical", pp: 5, effect: { highCrit: true } },
     { name: "Head Smash",  type: "rock", power: 150, accuracy: 80, category: "physical", pp: 5, effect: { recoil: 0.5 } },
@@ -172,7 +172,7 @@ const MOVES = {
   steel: [
     { name: "Metal Claw",    type: "steel", power: 50,  accuracy: 95,  category: "physical", pp: 35, effect: { boost: { atk: 1 }, target: "self", chance: 10 } },
     { name: "Flash Cannon",  type: "steel", power: 80,  accuracy: 100, category: "special",  pp: 10, effect: { boost: { spdef: -1 }, target: "foe", chance: 10 } },
-    { name: "Iron Head",     type: "steel", power: 80,  accuracy: 100, category: "physical", pp: 15 },
+    { name: "Iron Head",     type: "steel", power: 80,  accuracy: 100, category: "physical", pp: 15, effect: { flinch: true, chance: 30 } },
     { name: "Meteor Mash",   type: "steel", power: 90,  accuracy: 90,  category: "physical", pp: 10, effect: { boost: { atk: 1 }, target: "self", chance: 20 } },
     { name: "Iron Tail",     type: "steel", power: 100, accuracy: 75,  category: "physical", pp: 15, effect: { boost: { def: -1 }, target: "foe", chance: 30 } },
     { name: "Iron Defense",  type: "steel", power: 0,   accuracy: 100, category: "status",   pp: 15, effect: { boost: { def: 2 }, target: "self" } }

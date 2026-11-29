@@ -2,8 +2,30 @@ const fs = require("fs");
 const path = require("path");
 const url = require("url");
 const { pool } = require("../database");
+const { invalidateBan } = require("./configCache");
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "cybermon-admin";
+const MAX_BODY_BYTES = 1024 * 1024;
+
+function readJsonBody(req, callback) {
+  let body = "";
+  let tooBig = false;
+  req.on("data", chunk => {
+    body += chunk;
+    if (body.length > MAX_BODY_BYTES) {
+      tooBig = true;
+      req.destroy();
+    }
+  });
+  req.on("end", () => {
+    if (tooBig) return callback(new Error("Payload too large"));
+    try {
+      callback(null, JSON.parse(body));
+    } catch (e) {
+      callback(e);
+    }
+  });
+}
 
 async function handleAdminRequest(req, res, client) {
   const parsedUrl = url.parse(req.url, true);
@@ -46,18 +68,12 @@ async function handleAdminRequest(req, res, client) {
 
   // Verify auth token endpoint (for frontend check)
   if (pathname === "/api/admin/verify" && method === "POST") {
-    let body = "";
-    req.on("data", chunk => { body += chunk; });
-    req.on("end", () => {
-      try {
-        const data = JSON.parse(body);
-        if (data.token === ADMIN_TOKEN) {
-          sendJSON(200, { success: true, message: "Authorized" });
-        } else {
-          sendJSON(401, { success: false, message: "Invalid token" });
-        }
-      } catch (e) {
-        sendJSON(400, { success: false, message: "Invalid request payload" });
+    readJsonBody(req, (err, data) => {
+      if (err) return sendJSON(400, { success: false, message: "Invalid request payload" });
+      if (data.token === ADMIN_TOKEN) {
+        sendJSON(200, { success: true, message: "Authorized" });
+      } else {
+        sendJSON(401, { success: false, message: "Invalid token" });
       }
     });
     return;
@@ -145,11 +161,13 @@ async function handleAdminRequest(req, res, client) {
       return;
     }
 
-    let body = "";
-    req.on("data", chunk => { body += chunk; });
-    req.on("end", async () => {
+    readJsonBody(req, async (parseErr, payload) => {
+      if (parseErr) {
+        sendJSON(400, { success: false, message: "Invalid request payload." });
+        return;
+      }
       try {
-        const { userId, action, reason } = JSON.parse(body);
+        const { userId, action, reason } = payload;
         if (!userId) {
           sendJSON(400, { success: false, message: "Missing User ID." });
           return;
@@ -174,6 +192,8 @@ async function handleAdminRequest(req, res, client) {
             [isBan, banReason, bannedAt, userId]
           );
         }
+
+        invalidateBan(userId);
 
         sendJSON(200, { 
           success: true, 

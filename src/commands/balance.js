@@ -24,14 +24,14 @@ async function execute(message, args, spawns, prefix) {
     : balance >= 10000 ? { name: "Net Runner", icon: "🔷", color: 0x2ecc71 }
     : { name: "Trainer", icon: "🔹", color: 0x95a5a6 };
 
-  const coinBar = Math.min(20, Math.floor(balance / 5000));
+  const coinBar = Math.max(0, Math.min(20, Math.floor((balance || 0) / 5000)));
   const bar = "█".repeat(coinBar) + "░".repeat(20 - coinBar);
 
   const embed = new EmbedBuilder()
     .setTitle(`${tier.icon} ${message.author.username}'s Wallet`)
     .setDescription(
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-      `💰 **${balance.toLocaleString()}** Cybercoins\n` +
+      `💰 **${(balance || 0).toLocaleString()}** Cybercoins\n` +
       `\`${bar}\`\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
       `${tier.icon} **Rank:** ${tier.name}\n` +
@@ -39,7 +39,7 @@ async function execute(message, args, spawns, prefix) {
       `✨ **Shinies:** ${shiny_count}`
     )
     .setColor(tier.color)
-    .setThumbnail(message.author.displayAvatarURL({ dynamic: true }))
+    .setThumbnail(message.author.displayAvatarURL({ forceStatic: false }))
     .setFooter({ text: `Earn Cybercoins: ${prefix}daily • ${prefix}battle • ${prefix}market sell` });
 
   message.channel.send({ embeds: [embed] });

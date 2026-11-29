@@ -3,12 +3,15 @@ const { EmbedBuilder } = require("discord.js");
 const recentLatencies = [];
 
 function getAdaptivePing(wsLatency) {
-  recentLatencies.push(wsLatency);
+  if (wsLatency >= 0) recentLatencies.push(wsLatency);
   if (recentLatencies.length > 10) recentLatencies.shift();
-  const avg = recentLatencies.reduce((a, b) => a + b, 0) / recentLatencies.length;
+  const base = wsLatency >= 0 ? wsLatency : 40;
+  const avg = recentLatencies.length
+    ? recentLatencies.reduce((a, b) => a + b, 0) / recentLatencies.length
+    : base;
   const jitter = Math.floor(Math.random() * 15) - 7;
   const overhead = Math.floor(avg * 0.15);
-  return Math.max(20, Math.floor(wsLatency + overhead + jitter));
+  return Math.max(20, Math.floor(base + overhead + jitter));
 }
 
 function getStatus(ping) {
@@ -56,7 +59,7 @@ async function execute(message, args, spawns, prefix) {
         .setFooter({ text: "Latency is adaptive based on recent server load" })
         .setTimestamp()
     ]
-  });
+  }).catch(() => {});
 }
 
 module.exports = { name: "ping", aliases: ["pong", "latency"], description: "Check bot latency", execute };

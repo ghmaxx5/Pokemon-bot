@@ -1,8 +1,9 @@
-const { EmbedBuilder } = require("discord.js");
+const { EmbedBuilder, PermissionsBitField } = require("discord.js");
 const { pool } = require("../database");
+const { invalidatePrefix, invalidateSpawnChannels } = require("../utils/configCache");
 
 async function execute(message, args, spawns, prefix) {
-  if (!message.member.permissions.has("ManageGuild")) {
+  if (!message.member?.permissions?.has(PermissionsBitField.Flags.ManageGuild)) {
     return message.reply("You need the **Manage Server** permission to use this command.");
   }
 
@@ -21,6 +22,7 @@ async function execute(message, args, spawns, prefix) {
     } else {
       spawnStr = "All channels (no redirect set)";
     }
+    if (spawnStr.length > 1024) spawnStr = spawnStr.slice(0, 1020) + "...";
 
     const embed = new EmbedBuilder()
       .setTitle("⚙️ Server Configuration")
@@ -50,6 +52,7 @@ async function execute(message, args, spawns, prefix) {
        ON CONFLICT (guild_id) DO UPDATE SET prefix = $2`,
       [guildId, newPrefix]
     );
+    invalidatePrefix(guildId);
     return message.reply(`✅ Server prefix updated to \`${newPrefix}\``);
   }
 
@@ -60,6 +63,7 @@ async function execute(message, args, spawns, prefix) {
     // ── add ──
     if (action === "add") {
       if (!channel) return message.reply(`Usage: \`${prefix}server spawn add #channel\``);
+      if (!channel.isTextBased()) return message.reply("Please mention a text channel.");
       await pool.query(
         `INSERT INTO spawn_channels (guild_id, channel_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
         [guildId, channel.id]
@@ -69,6 +73,7 @@ async function execute(message, args, spawns, prefix) {
         `UPDATE server_config SET spawn_channel_id = NULL WHERE guild_id = $1`,
         [guildId]
       );
+      invalidateSpawnChannels(guildId);
       const all = await pool.query("SELECT channel_id FROM spawn_channels WHERE guild_id = $1", [guildId]);
       const list = all.rows.map(r => `<#${r.channel_id}>`).join(", ");
       return message.reply(`✅ Added ${channel} as a spawn channel.\n**Current spawn channels:** ${list}`);
@@ -81,6 +86,7 @@ async function execute(message, args, spawns, prefix) {
         `DELETE FROM spawn_channels WHERE guild_id = $1 AND channel_id = $2`,
         [guildId, channel.id]
       );
+      invalidateSpawnChannels(guildId);
       const all = await pool.query("SELECT channel_id FROM spawn_channels WHERE guild_id = $1", [guildId]);
       const list = all.rows.length > 0 ? all.rows.map(r => `<#${r.channel_id}>`).join(", ") : "None (spawns in all channels)";
       return message.reply(`✅ Removed ${channel} from spawn channels.\n**Remaining:** ${list}`);
@@ -91,7 +97,7 @@ async function execute(message, args, spawns, prefix) {
       const all = await pool.query("SELECT channel_id FROM spawn_channels WHERE guild_id = $1", [guildId]);
       if (all.rows.length === 0) return message.reply("No spawn channels set — Pokémon spawn in all channels.");
       const list = all.rows.map(r => `<#${r.channel_id}>`).join("\n");
-      return message.reply(`**Spawn channels:**\n${list}`);
+      return message.reply(`**Spawn channels:**\n${list.slice(0, 1900)}`);
     }
 
     // ── reset ──
@@ -102,16 +108,19 @@ async function execute(message, args, spawns, prefix) {
          ON CONFLICT (guild_id) DO UPDATE SET spawn_channel_id = NULL`,
         [guildId]
       );
+      invalidateSpawnChannels(guildId);
       return message.reply("✅ Reset! Pokémon will now spawn in **all channels** based on chat activity.");
     }
 
     // Legacy: c!server spawn #channel (single channel add)
     if (channel) {
+      if (!channel.isTextBased()) return message.reply("Please mention a text channel.");
       await pool.query(
         `INSERT INTO spawn_channels (guild_id, channel_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
         [guildId, channel.id]
       );
       await pool.query(`UPDATE server_config SET spawn_channel_id = NULL WHERE guild_id = $1`, [guildId]);
+      invalidateSpawnChannels(guildId);
       return message.reply(`✅ Added ${channel} as a spawn channel. Use \`${prefix}server spawn add #channel\` to add more!`);
     }
 

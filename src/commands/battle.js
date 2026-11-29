@@ -1,7 +1,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, AttachmentBuilder } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonImage, getRandomPokemon } = require("../data/pokemonLoader");
-const { capitalize, totalIV, generateIVs, randomNature } = require("../utils/helpers");
+const { capitalize, speciesName, totalIV, generateIVs, randomNature } = require("../utils/helpers");
 const { getEffectiveness } = require("../data/types");
 const { getMegaData, getGmaxData } = require("../data/mega");
 const { generateBattleImage } = require("../utils/battleImage");
@@ -66,10 +66,23 @@ function prepareScene(battle) {
   prefetch(urls);
 }
 
+function trackCollector(battle, collector) {
+  if (!battle._collectors) battle._collectors = new Set();
+  battle._collectors.add(collector);
+  collector.once("end", () => battle._collectors?.delete(collector));
+  return collector;
+}
+
 function cleanupBattle(channelId) {
   const battle = activeBattles.get(channelId);
   if (!battle) return;
   activeBattles.delete(channelId);
+  if (battle._collectors) {
+    for (const c of [...battle._collectors]) {
+      try { c.stop("aborted"); } catch {}
+    }
+    battle._collectors.clear();
+  }
   for (const [userId, cid] of battlingUsers) {
     if (cid === channelId) battlingUsers.delete(userId);
   }
@@ -426,11 +439,11 @@ async function execute(message, args, spawns, prefix) {
 
   const challengeMsg = await message.channel.send({ content: `${mentioned}`, embeds: [challengeEmbed], components: [row] });
 
-  const collector = challengeMsg.createMessageComponentCollector({
+  const collector = trackCollector(battle, challengeMsg.createMessageComponentCollector({
     filter: i => i.user.id === mentioned.id,
     time: ACCEPT_TIMEOUT,
     max: 1
-  });
+  }));
 
   collector.on("collect", async (interaction) => {
     if (interaction.customId === "battle_decline") {
@@ -465,7 +478,8 @@ async function execute(message, args, spawns, prefix) {
     }
   });
 
-  collector.on("end", (collected) => {
+  collector.on("end", (collected, reason) => {
+    if (reason === "aborted" || !activeBattles.has(channelId)) return;
     if (collected.size === 0) {
       cleanupBattle(channelId);
       challengeMsg.edit({
@@ -501,7 +515,7 @@ async function collectTeamSelection(message, battle, playerId, pokemonRows, sele
 
   const options = roster.map((p, i) => {
     const data = getPokemonById(p.pokemon_id);
-    const name = p.nickname || (data ? capitalize(data.name) : `#${p.pokemon_id}`);
+    const name = p.nickname || speciesName(data, p.pokemon_id);
     const iv = totalIV({ hp: p.iv_hp, atk: p.iv_atk, def: p.iv_def, spatk: p.iv_spatk, spdef: p.iv_spdef, spd: p.iv_spd });
     return {
       label: `${i + 1}. ${p.shiny ? "✨ " : ""}${name}`.slice(0, 100),
@@ -524,7 +538,7 @@ async function collectTeamSelection(message, battle, playerId, pokemonRows, sele
       "Your opponent cannot see your picks.\n\n" +
       roster.slice(0, 15).map((p, i) => {
         const data = getPokemonById(p.pokemon_id);
-        const name = p.nickname || (data ? capitalize(data.name) : `#${p.pokemon_id}`);
+        const name = p.nickname || speciesName(data, p.pokemon_id);
         return `\`${i + 1}.\` ${p.shiny ? "✨ " : ""}**${name}** — Lv. ${p.level}`;
       }).join("\n") +
       (roster.length > 15 ? `\n…and ${roster.length - 15} more in the menu` : "")
@@ -540,11 +554,11 @@ async function collectTeamSelection(message, battle, playerId, pokemonRows, sele
 
   return new Promise((resolve) => {
     let settled = false;
-    const collector = selectMsg.createMessageComponentCollector({
+    const collector = trackCollector(battle, selectMsg.createMessageComponentCollector({
       filter: i => i.user.id === playerId && i.customId === `teamsel_${playerId}`,
       time: SELECT_TIMEOUT,
       max: 1
-    });
+    }));
 
     collector.on("collect", async (interaction) => {
       const ids = interaction.values.map(v => parseInt(v, 10)).filter(id => roster.some(p => p.id === id));
@@ -565,8 +579,12 @@ async function collectTeamSelection(message, battle, playerId, pokemonRows, sele
       resolve();
     });
 
-    collector.on("end", () => {
+    collector.on("end", (_c, reason) => {
       if (settled) return;
+      if (reason === "aborted" || !activeBattles.has(battle.channelId)) {
+        selectMsg.edit({ components: [] }).catch(() => {});
+        return resolve();
+      }
       battle[selectionKey] = roster.slice(0, maxPicks).map(p => p.id);
       selectMsg.edit({
         embeds: [new EmbedBuilder()
@@ -823,6 +841,8 @@ async function collectTurnPvP(battle) {
   const state = {
     p1Choice: forcedChoice(p1),
     p2Choice: forcedChoice(p2),
+    p1SwitchTo: null,
+    p2SwitchTo: null,
     p1Transform: "",
     p2Transform: "",
     resolved: false
@@ -901,14 +921,17 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
     await interaction.update({ embeds: [lockedEmbed(text, color)], components: [] }).catch(() => {});
   };
 
-  const collector = msg.createMessageComponentCollector({
+  const collector = trackCollector(battle, msg.createMessageComponentCollector({
     filter: i => i.user.id === playerId && i.customId.startsWith(`${prefix}_`),
     time: CHOICE_TIMEOUT
-  });
+  }));
 
   collector.on("collect", async (interaction) => {
     const id = interaction.customId;
     try {
+      if (!activeBattles.has(battle.channelId)) {
+        return interaction.reply({ content: "This battle has already ended.", ephemeral: true }).catch(() => {});
+      }
       if (getChoice()) {
         return interaction.reply({ content: "You've already locked in this turn.", ephemeral: true }).catch(() => {});
       }
@@ -954,10 +977,8 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
         const target = bench[parseInt(id.replace(`${prefix}_sw_`, ""), 10)];
         if (!target) return interaction.deferUpdate().catch(() => {});
 
-        E.onSwitchOut(poke);
-        if (side === 1) battle.p1Active = target; else battle.p2Active = target;
-        setTransform(`🔄 **${E.battleName(poke)}** was withdrawn — **${E.battleName(target)}** takes the field!`);
-        setChoice({ isSwitchOnly: true, name: "Switch" });
+        if (side === 1) state.p1SwitchTo = target; else state.p2SwitchTo = target;
+        setChoice({ isSwitchOnly: true, name: "Switch", priority: 6 });
         await lockIn(interaction, "✅ Switch locked in — waiting for your opponent…");
         collector.stop("chosen");
         return tryResolve();
@@ -968,12 +989,14 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
         let text;
         if (id === `${prefix}_mega`) {
           const kind = E.applyMega(poke);
+          if (!kind) return interaction.deferUpdate().catch(() => {});
           text = `💎 **${E.battleName(poke)}** triggered ${kind}!`;
         } else if (id === `${prefix}_gmax`) {
           const form = E.applyGmax(poke);
+          if (!form) return interaction.deferUpdate().catch(() => {});
           text = `💍 **${E.battleName(poke)}** Gigantamaxed into **${form}**! G-Max moves active for 3 turns.`;
         } else {
-          E.applyZPower(poke);
+          if (!E.applyZPower(poke)) return interaction.deferUpdate().catch(() => {});
           text = `⚡ **${E.battleName(poke)}** gathered **Z-Power**! Its next attack will hit with overwhelming force.`;
         }
         setTransform(text);
@@ -999,7 +1022,7 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
   });
 
   collector.on("end", async (_c, reason) => {
-    if (reason === "chosen" || getChoice()) return;
+    if (reason === "chosen" || reason === "aborted" || !activeBattles.has(battle.channelId) || getChoice()) return;
     setChoice(timeoutChoice(poke));
     await msg.edit({
       embeds: [lockedEmbed("⏰ Out of time — a move was chosen automatically.", 0xe67e22)],
@@ -1016,6 +1039,8 @@ async function collectTurnAI(battle) {
   const state = {
     p1Choice: forcedChoice(p1),
     p2Choice: null,
+    p1SwitchTo: null,
+    p2SwitchTo: null,
     p1Transform: "",
     p2Transform: "",
     resolved: false
@@ -1038,21 +1063,17 @@ async function collectTurnAI(battle) {
     }
 
     if (plan && plan.action === "switch" && plan.switchTo) {
-      const target = plan.switchTo;
-      E.onSwitchOut(p2);
-      battle.p2Active = target;
-      state.p2Transform = `🔄 🤖 The AI withdrew **${E.battleName(p2)}** and sent out **${E.battleName(target)}**!`;
-      state.p2Choice = { isSwitchOnly: true, name: "Switch" };
+      state.p2SwitchTo = plan.switchTo;
+      state.p2Choice = { isSwitchOnly: true, name: "Switch", priority: 6 };
     } else if (plan) {
       if (plan.transform === "gmax") {
         const form = E.applyGmax(p2);
-        state.p2Transform = `💍 🤖 **${E.battleName(p2)}** Gigantamaxed into **${form}**!`;
+        if (form) state.p2Transform = `💍 🤖 **${E.battleName(p2)}** Gigantamaxed into **${form}**!`;
       } else if (plan.transform === "mega") {
         const kind = E.applyMega(p2);
-        state.p2Transform = `💎 🤖 **${E.battleName(p2)}** triggered ${kind}!`;
+        if (kind) state.p2Transform = `💎 🤖 **${E.battleName(p2)}** triggered ${kind}!`;
       } else if (plan.transform === "z") {
-        E.applyZPower(p2);
-        state.p2Transform = `⚡ 🤖 **${E.battleName(p2)}** gathered **Z-Power**!`;
+        if (E.applyZPower(p2)) state.p2Transform = `⚡ 🤖 **${E.battleName(p2)}** gathered **Z-Power**!`;
       }
       // Picked after the transform on purpose: Gigantamax swaps the entire move
       // list, and a Mega changes types and stats, so scoring must see the new body.
@@ -1068,17 +1089,15 @@ async function collectTurnAI(battle) {
       const hurt = p2.currentHp / p2.maxHp < 0.25;
       if (bench.length && hurt && Math.random() < 0.4) {
         const target = bench.reduce((best, p) => (p.currentHp / p.maxHp > best.currentHp / best.maxHp ? p : best), bench[0]);
-        E.onSwitchOut(p2);
-        battle.p2Active = target;
-        state.p2Transform = `🔄 🤖 The AI withdrew **${E.battleName(p2)}** and sent out **${E.battleName(target)}**!`;
-        state.p2Choice = { isSwitchOnly: true, name: "Switch" };
+        state.p2SwitchTo = target;
+        state.p2Choice = { isSwitchOnly: true, name: "Switch", priority: 6 };
       } else {
         if (p2.canGmax && !p2.gmaxed && !p2.megaEvolved && Math.random() < 0.55) {
           const form = E.applyGmax(p2);
-          state.p2Transform = `💍 🤖 **${E.battleName(p2)}** Gigantamaxed into **${form}**!`;
+          if (form) state.p2Transform = `💍 🤖 **${E.battleName(p2)}** Gigantamaxed into **${form}**!`;
         } else if (p2.canMega && !p2.megaEvolved && !p2.gmaxed && Math.random() < 0.55) {
           const kind = E.applyMega(p2);
-          state.p2Transform = `💎 🤖 **${E.battleName(p2)}** triggered ${kind}!`;
+          if (kind) state.p2Transform = `💎 🤖 **${E.battleName(p2)}** triggered ${kind}!`;
         }
         state.p2Choice = pickAIMove(battle, battle.p2Active, p1);
       }
@@ -1126,9 +1145,23 @@ async function resolveTurn(battle, state) {
     if (!activeBattles.has(battle.channelId)) return;
     battle.lastActivity = Date.now();
 
-    // Read the *current* actives. Switching used to reassign battle.p1Active
-    // while resolution still used the pre-switch closure, so the opponent's
-    // move hit the Pokemon that had already left the field.
+    // Apply deferred switches simultaneously now that both trainers are locked in.
+    if (state.p1SwitchTo && state.p1SwitchTo !== battle.p1Active && state.p1SwitchTo.currentHp > 0) {
+      const old1 = battle.p1Active;
+      E.onSwitchOut(old1);
+      battle.p1Active = state.p1SwitchTo;
+      state.p1Transform = `🔄 **${E.battleName(old1)}** was withdrawn — **${E.battleName(battle.p1Active)}** takes the field!`;
+    }
+    if (state.p2SwitchTo && state.p2SwitchTo !== battle.p2Active && state.p2SwitchTo.currentHp > 0) {
+      const old2 = battle.p2Active;
+      E.onSwitchOut(old2);
+      battle.p2Active = state.p2SwitchTo;
+      state.p2Transform = battle.isAI
+        ? `🔄 🤖 The AI withdrew **${E.battleName(old2)}** and sent out **${E.battleName(battle.p2Active)}**!`
+        : `🔄 **${E.battleName(old2)}** was withdrawn — **${E.battleName(battle.p2Active)}** takes the field!`;
+    }
+
+    // Read the *current* actives so attacks hit whichever Pokemon entered.
     const p1 = battle.p1Active;
     const p2 = battle.p2Active;
     const { p1Choice, p2Choice, p1Transform, p2Transform } = state;
@@ -1150,12 +1183,14 @@ async function resolveTurn(battle, state) {
     const fastPrio = fastMove?.priority || 0;
     const slowPrio = slowMove?.priority || 0;
 
-    if (fastPrio !== slowPrio) {
-      lines.push(`⚡ **${E.battleName(fast)}** moves first with a priority move!`);
-    } else {
-      lines.push(`⚡ **${E.battleName(fast)}** is faster (${p1First ? p1Speed : p2Speed} vs ${p1First ? p2Speed : p1Speed} Spd)`);
+    if (!fastMove?.isSwitchOnly && !slowMove?.isSwitchOnly) {
+      if (fastPrio !== slowPrio) {
+        lines.push(`⚡ **${E.battleName(fast)}** moves first with a priority move!`);
+      } else {
+        lines.push(`⚡ **${E.battleName(fast)}** is faster (${p1First ? p1Speed : p2Speed} vs ${p1First ? p2Speed : p1Speed} Spd)`);
+      }
+      lines.push("");
     }
-    lines.push("");
 
     const firstLog = [];
     const firstResult = E.performMove(fast, slow, fastMove, firstLog);
@@ -1294,11 +1329,11 @@ function promptReplacement(battle, side) {
     }
 
     let settled = false;
-    const collector = msg.createMessageComponentCollector({
+    const collector = trackCollector(battle, msg.createMessageComponentCollector({
       filter: i => i.user.id === ownerId && i.customId.startsWith(`faintsw_${side}_`),
       time: SWITCH_TIMEOUT,
       max: 1
-    });
+    }));
 
     collector.on("collect", async (interaction) => {
       const next = bench[parseInt(interaction.customId.replace(`faintsw_${side}_`, ""), 10)];
@@ -1316,8 +1351,12 @@ function promptReplacement(battle, side) {
       resolve(`🔄 <@${ownerId}> sent out **${E.battleName(next)}**!`);
     });
 
-    collector.on("end", () => {
+    collector.on("end", (_c, reason) => {
       if (settled) return;
+      if (reason === "aborted" || !activeBattles.has(battle.channelId)) {
+        msg.edit({ components: [] }).catch(() => {});
+        return resolve(null);
+      }
       const next = bench.reduce((best, p) => (p.currentHp / p.maxHp > best.currentHp / best.maxHp ? p : best), bench[0]);
       setActive(next);
       msg.edit({

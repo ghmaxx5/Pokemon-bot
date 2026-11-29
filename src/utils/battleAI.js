@@ -187,6 +187,7 @@ function expectedDamage(attacker, defender, move) {
   const crit = E.critChance(move);
   damage *= 1 + crit * 0.5;
 
+  if (attacker.zPowered) damage *= 1.6;
   if (attacker.gmaxed) damage *= 1.3;
   if (attacker.heldItem === "hand_held_color_pouch" && (moveType === "fairy" || moveType === "water")) damage *= 1.2;
   damage *= AVG_ROLL;
@@ -197,7 +198,7 @@ function expectedDamage(attacker, defender, move) {
 
 /** Damage weighted by accuracy — what the move is actually worth per turn. */
 function damagePerTurn(attacker, defender, move) {
-  const acc = move.neverMiss ? 1 : (move.accuracy ?? 100) / 100;
+  const acc = (move.neverMiss || attacker.zPowered) ? 1 : (move.accuracy ?? 100) / 100;
   return expectedDamage(attacker, defender, move) * acc;
 }
 
@@ -326,6 +327,7 @@ function scoreMove(ai, self, foe, move, ctx) {
 
   // ── Protect ──
   if (move.isProtect || effect.isProtect) {
+    if (self.zPowered) return -50; // never burn Z-Power on Protect
     // The engine makes a second consecutive Protect unreliable, and stalling only
     // pays when something is ticking on the other side.
     if (self.protectStreak > 0) return -20;
@@ -338,6 +340,7 @@ function scoreMove(ai, self, foe, move, ctx) {
 
   // ── status / support ──
   if (move.category === "status" || !(move.power > 0)) {
+    if (self.zPowered) return -50; // never burn Z-Power on a non-damaging move
     if (effect.heal) {
       const missing = 1 - self.currentHp / self.maxHp;
       // Healing into a hit that out-damages the heal is a wasted turn.
@@ -376,7 +379,7 @@ function scoreMove(ai, self, foe, move, ctx) {
   // A guaranteed KO this turn beats everything else on the board.
   const kills = expectedDamage(self, foe, move) >= foe.currentHp;
   if (kills) {
-    const acc = move.neverMiss ? 1 : (move.accuracy ?? 100) / 100;
+    const acc = (move.neverMiss || self.zPowered) ? 1 : (move.accuracy ?? 100) / 100;
     score += foeMaxHp * 0.6 * acc;
     // Prefer the reliable KO over the flashy one, and save PP on the big move.
     score -= (1 - acc) * foeMaxHp * 0.5;
@@ -478,10 +481,15 @@ function chooseTransform(ai, self, foe, ctx) {
 
   // Z-Move: the finisher. Only when the normal best move does not already kill.
   if (self.canZMove && !self.zUsed && !ctx.bestKO) {
-    const boosted = ctx.best.damage * 1.6; // matches the engine's Z multiplier
-    if (boosted >= foe.currentHp) return "z";
+    const maxZ = Math.max(
+      0,
+      ...E.currentMoves(self)
+        .filter(m => (m.pp ?? 0) > 0 && m.power > 0)
+        .map(m => expectedDamage(self, foe, m) * 1.6)
+    );
+    if (maxZ >= foe.currentHp) return "z";
     // Or as a last swing if it is about to be knocked out anyway.
-    if (dying && boosted >= foe.currentHp * 0.7) return "z";
+    if (dying && maxZ >= foe.currentHp * 0.7) return "z";
   }
 
   if (self.canGmax && !self.gmaxed && !self.megaEvolved) {

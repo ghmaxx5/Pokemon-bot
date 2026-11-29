@@ -1,7 +1,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonImage, getAllPokemon } = require("../data/pokemonLoader");
-const { capitalize, totalIV } = require("../utils/helpers");
+const { capitalize, speciesName, totalIV } = require("../utils/helpers");
 const { getPokemonIdByPosition } = require("../utils/positionHelper");
 const { getRarityInfo } = require("../data/rarity");
 
@@ -72,7 +72,10 @@ function parseFilters(args) {
     const takeValue = () => (i + 1 < args.length && !args[i + 1].startsWith("-") ? args[++i] : null);
     const num = () => {
       const v = takeValue();
-      return v !== null && /^\d+$/.test(v.replace(/[,_]/g, "")) ? parseInt(v.replace(/[,_]/g, ""), 10) : null;
+      if (v === null) return null;
+      const cleaned = v.replace(/[,_]/g, "");
+      if (!/^\d+$/.test(cleaned)) return null;
+      return Math.min(2000000000, parseInt(cleaned, 10));
     };
 
     switch (lower) {
@@ -129,8 +132,8 @@ function buildWhere(f, viewerId) {
   if (f.minPrice !== undefined) add("ml.price >= $?", f.minPrice);
   if (f.maxPrice !== undefined) add("ml.price <= $?", f.maxPrice);
   // IVs are stored per-stat, so the percentage filter converts to a raw sum.
-  if (f.minIv !== undefined) add(`${IV_SUM} >= $?`, Math.round((f.minIv / 100) * 186));
-  if (f.maxIv !== undefined) add(`${IV_SUM} <= $?`, Math.round((f.maxIv / 100) * 186));
+  if (f.minIv !== undefined) add(`${IV_SUM} >= $?`, Math.round((Math.min(100, Math.max(0, f.minIv)) / 100) * 186));
+  if (f.maxIv !== undefined) add(`${IV_SUM} <= $?`, Math.round((Math.min(100, Math.max(0, f.maxIv)) / 100) * 186));
 
   // Species-level predicates aren't columns, so they resolve to an id list.
   const idSets = [];
@@ -198,7 +201,7 @@ function describeFilters(f) {
 
 function listingLine(l) {
   const data = getPokemonById(l.pokemon_id);
-  const name = l.nickname || (data ? capitalize(data.displayName || data.name) : `#${l.pokemon_id}`);
+  const name = l.nickname || speciesName(data, l.pokemon_id);
   const iv = totalIV({ hp: l.iv_hp, atk: l.iv_atk, def: l.iv_def, spatk: l.iv_spatk, spdef: l.iv_spdef, spd: l.iv_spd });
   const tier = data ? getRarityInfo(data) : null;
   return `\`#${String(l.listing_id).padStart(5)}\` ${tier ? tier.emoji : "⚪"} ${l.shiny ? "✨" : ""}**${name}** · Lv ${l.level} · IV ${iv}% · 🪙 **${l.price.toLocaleString()}**`;
@@ -269,17 +272,25 @@ async function showListings(message, f, prefix) {
 
     // Re-query rather than paging a stale snapshot: listings appear and sell
     // while someone is browsing.
-    result = await fetchPage(f, viewerId, target);
-    await interaction.update({
-      embeds: [buildEmbed(f, result, prefix)],
-      components: buildRow(result)
-    }).catch(() => {});
+    try {
+      result = await fetchPage(f, viewerId, target);
+      await interaction.update({
+        embeds: [buildEmbed(f, result, prefix)],
+        components: buildRow(result)
+      }).catch(() => {});
+    } catch (err) {
+      console.error("Market pagination failed:", err);
+      await interaction.deferUpdate().catch(() => {});
+    }
   });
 
   collector.on("end", () => { sent.edit({ components: [] }).catch(() => {}); });
 }
 
 async function showListingInfo(message, listingId, prefix) {
+  if (!Number.isSafeInteger(listingId) || listingId < 1 || listingId > 2147483647) {
+    return message.reply("That listing doesn't exist or was already bought.");
+  }
   const res = await pool.query(
     `SELECT ml.id AS listing_id, ml.price, ml.listed_at, ml.seller_id, p.*
      FROM market_listings ml JOIN pokemon p ON ml.pokemon_db_id = p.id WHERE ml.id = $1`,
@@ -289,7 +300,7 @@ async function showListingInfo(message, listingId, prefix) {
 
   const l = res.rows[0];
   const data = getPokemonById(l.pokemon_id);
-  const name = l.nickname || (data ? capitalize(data.displayName || data.name) : `#${l.pokemon_id}`);
+  const name = l.nickname || speciesName(data, l.pokemon_id);
   const tier = data ? getRarityInfo(data) : null;
   const iv = totalIV({ hp: l.iv_hp, atk: l.iv_atk, def: l.iv_def, spatk: l.iv_spatk, spdef: l.iv_spdef, spd: l.iv_spd });
 
@@ -298,7 +309,7 @@ async function showListingInfo(message, listingId, prefix) {
       .setTitle(`${l.shiny ? "✨ " : ""}${name} — 🪙 ${l.price.toLocaleString()}`)
       .setDescription(
         `**Listing:** \`#${l.listing_id}\`   **Seller:** <@${l.seller_id}>\n` +
-        `**Species:** ${data ? capitalize(data.displayName || data.name) : `#${l.pokemon_id}`}` +
+        `**Species:** ${speciesName(data, l.pokemon_id)}` +
         (tier ? `   ${tier.emoji} ${tier.label}` : "") + "\n" +
         `**Level:** ${l.level}   **Total IV:** ${iv}%   **Nature:** ${l.nature ? capitalize(l.nature) : "—"}\n\n` +
         `**IVs** — HP ${l.iv_hp} · Atk ${l.iv_atk} · Def ${l.iv_def} · SpA ${l.iv_spatk} · SpD ${l.iv_spdef} · Spe ${l.iv_spd}\n\n` +
@@ -393,6 +404,7 @@ async function doBuy(message, args, prefix) {
   const raw = String(args[1] || "").replace(/^#/, "");
   if (!/^\d+$/.test(raw)) return message.reply(`Usage: \`${prefix}market buy <listing id>\``);
   const listingId = parseInt(raw, 10);
+  if (listingId < 1 || listingId > 2147483647) return message.reply("That listing doesn't exist or was already bought.");
 
   const client = await pool.connect();
   try {
@@ -473,6 +485,7 @@ async function doUnlist(message, args, prefix) {
   const raw = String(args[1] || "").replace(/^#/, "");
   if (!/^\d+$/.test(raw)) return message.reply(`Usage: \`${prefix}market unlist <listing id>\` — see yours with \`${prefix}market --mine\`.`);
   const listingId = parseInt(raw, 10);
+  if (listingId < 1 || listingId > 2147483647) return message.reply("That listing doesn't exist or isn't yours.");
 
   const deleted = await pool.query(
     `DELETE FROM market_listings WHERE id = $1 AND seller_id = $2

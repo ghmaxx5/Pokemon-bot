@@ -8,7 +8,7 @@ async function execute(message, args, spawns, prefix) {
     const result = await pool.query(
       `SELECT u.user_id, u.username, COUNT(p.id) as count
        FROM users u LEFT JOIN pokemon p ON u.user_id = p.user_id
-       WHERE u.started = TRUE
+       WHERE u.started = TRUE AND (u.banned IS NULL OR u.banned = FALSE)
        GROUP BY u.user_id, u.username
        ORDER BY count DESC LIMIT 10`
     );
@@ -27,11 +27,11 @@ async function execute(message, args, spawns, prefix) {
 
   if (type === "balance" || type === "bal" || type === "credits") {
     const result = await pool.query(
-      `SELECT user_id, username, balance FROM users WHERE started = TRUE ORDER BY balance DESC LIMIT 10`
+      `SELECT user_id, username, balance FROM users WHERE started = TRUE AND (banned IS NULL OR banned = FALSE) ORDER BY balance DESC LIMIT 10`
     );
 
     const lines = result.rows.map((r, i) =>
-      `**${i + 1}.** ${r.username || `<@${r.user_id}>`} — **${r.balance.toLocaleString()}** Cybercoins`
+      `**${i + 1}.** ${r.username || `<@${r.user_id}>`} — **${(r.balance ?? 0).toLocaleString()}** Cybercoins`
     );
 
     const embed = new EmbedBuilder()
@@ -46,7 +46,7 @@ async function execute(message, args, spawns, prefix) {
     const result = await pool.query(
       `SELECT u.user_id, u.username, COUNT(p.id) as count
        FROM users u LEFT JOIN pokemon p ON u.user_id = p.user_id AND p.shiny = TRUE
-       WHERE u.started = TRUE
+       WHERE u.started = TRUE AND (u.banned IS NULL OR u.banned = FALSE)
        GROUP BY u.user_id, u.username
        ORDER BY count DESC LIMIT 10`
     );

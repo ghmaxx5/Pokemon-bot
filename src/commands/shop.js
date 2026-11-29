@@ -1,11 +1,30 @@
-const { EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
+const { EmbedBuilder } = require("discord.js");
 const { pool } = require("../database");
 const { SHOP_ITEMS, SHOP_CATEGORIES, getPurchasableItems } = require("../data/shopItems");
 const { getPokemonById, getPokemonByName } = require("../data/pokemonLoader");
-const { capitalize, generateIVs, randomNature, totalIV } = require("../utils/helpers");
+const { capitalize, speciesName, generateIVs, randomNature, totalIV } = require("../utils/helpers");
 const { getPokemonLock } = require("../utils/lockHelper");
 const { getPokemonIdByPosition } = require("../utils/positionHelper");
-const { NATURE_MODIFIERS } = require("../data/natures");
+const { NATURE_MODIFIERS, naturesBoosting, formatNature, resolveStatAlias } = require("../data/natures");
+const { applyLevelUpTx, announceLevelUp } = require("../utils/levelUpHelper");
+
+const MAX_QTY = 100000;
+
+function findShopItem(rawTokens) {
+  const joined = rawTokens.join(" ").toLowerCase().trim();
+  if (!joined) return null;
+  const snake = joined.replace(/[\s-]+/g, "_");
+  const hyphen = joined.replace(/[\s_]+/g, "-");
+  const compact = joined.replace(/[\s_-]+/g, "");
+  return Object.values(SHOP_ITEMS).find(i => {
+    const idLow = i.id.toLowerCase();
+    const nameLow = i.name.toLowerCase();
+    return idLow === joined || idLow === snake || idLow === hyphen
+      || nameLow === joined
+      || idLow.replace(/[\s_-]+/g, "") === compact
+      || nameLow.replace(/[\s_-]+/g, "") === compact;
+  }) || null;
+}
 
 async function execute(message, args, spawns, prefix) {
   const userId = message.author.id;
@@ -26,65 +45,31 @@ async function execute(message, args, spawns, prefix) {
     let quantity = 1;
     let nameArgs = args.slice(1);
 
-    if (!isNaN(lastArg) && parseInt(lastArg) > 0 && args.length > 2) {
-      quantity = parseInt(lastArg);
+    if (/^-?\d+$/.test(lastArg) && args.length > 2) {
+      const parsed = parseInt(lastArg, 10);
+      if (parsed < 1 || parsed > MAX_QTY) {
+        return message.reply(`Please enter a quantity between **1** and **${MAX_QTY.toLocaleString()}**.`);
+      }
+      quantity = parsed;
       nameArgs = args.slice(1, -1);
     }
 
-    const itemKey = nameArgs.join("_").toLowerCase().replace(/\s+/g, "_");
-    const itemNameLower = nameArgs.join(" ").toLowerCase();
-    const item = Object.values(SHOP_ITEMS).find(i =>
-      i.id === itemKey || i.name.toLowerCase() === itemNameLower
-    );
-
-    if (!item) return message.reply(`Item not found! Use \`${prefix}shop\` to see available items.`);
+    const item = findShopItem(nameArgs);
+    if (!item || item.eventOnly || !(item.price > 0)) {
+      return message.reply(`Item not found or not for sale! Use \`${prefix}shop\` to see available items.`);
+    }
 
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
-      const lockUser = await client.query("SELECT balance, selected_pokemon_id FROM users WHERE user_id = $1 AND started = TRUE FOR UPDATE", [userId]);
+      const lockUser = await client.query("SELECT balance FROM users WHERE user_id = $1 AND started = TRUE FOR UPDATE", [userId]);
       if (lockUser.rows.length === 0) {
         await client.query("ROLLBACK");
         return message.reply("You haven't started yet!");
       }
       const userBalance = lockUser.rows[0].balance;
-
       const totalCost = item.price * quantity;
-
-      if (item.id === "rare_candy" && quantity > 1) {
-        const selectedId = lockUser.rows[0].selected_pokemon_id;
-        if (!selectedId) {
-          await client.query("ROLLBACK");
-          return message.reply(`Select a Pokemon first to use Rare Candies! Use \`${prefix}select <id>\`.`);
-        }
-
-        const poke = await client.query("SELECT * FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE", [selectedId, userId]);
-        if (poke.rows.length === 0) {
-          await client.query("ROLLBACK");
-          return message.reply("Selected Pokemon not found.");
-        }
-        if (poke.rows[0].level >= 100) {
-          await client.query("ROLLBACK");
-          return message.reply("That Pokemon is already max level!");
-        }
-
-        const currentLevel = poke.rows[0].level;
-        const levelsToAdd = Math.min(quantity, 100 - currentLevel);
-        const actualCost = item.price * levelsToAdd;
-
-        if (userBalance < actualCost) {
-          await client.query("ROLLBACK");
-          return message.reply(`You need **${actualCost.toLocaleString()}** Cybercoins for ${levelsToAdd} Rare Candies but only have **${userBalance.toLocaleString()}**!`);
-        }
-
-        await client.query("UPDATE users SET balance = balance - $1 WHERE user_id = $2", [actualCost, userId]);
-        await client.query("COMMIT");
-
-        const { levelUpPokemon } = require("../utils/levelUpHelper");
-        await levelUpPokemon(userId, selectedId, levelsToAdd, message.channel);
-        return;
-      }
 
       if (userBalance < totalCost) {
         await client.query("ROLLBACK");
@@ -99,9 +84,12 @@ async function execute(message, args, spawns, prefix) {
       );
       await client.query("COMMIT");
 
+      const hintLine = item.id === "rare_candy"
+        ? `\n\n💡 Use \`${prefix}shop use rare candy [pokemon #] [qty]\` to level up a Pokémon!`
+        : "";
       const embed = new EmbedBuilder()
         .setTitle(`${item.emoji} Item Purchased!`)
-        .setDescription(`You bought **${quantity}x ${item.name}** for **${totalCost.toLocaleString()}** Cybercoins!\n\nNew balance: **${(userBalance - totalCost).toLocaleString()}** Cybercoins`)
+        .setDescription(`You bought **${quantity}x ${item.name}** for **${totalCost.toLocaleString()}** Cybercoins!\n\nNew balance: **${(userBalance - totalCost).toLocaleString()}** Cybercoins${hintLine}`)
         .setColor(0x2ecc71);
 
       return message.channel.send({ embeds: [embed] });
@@ -121,17 +109,16 @@ async function execute(message, args, spawns, prefix) {
     let quantity = 1;
     let nameArgs = args.slice(1);
 
-    if (!isNaN(lastArg) && parseInt(lastArg, 10) > 0 && args.length > 2) {
-      quantity = parseInt(lastArg, 10);
+    if (/^-?\d+$/.test(lastArg) && args.length > 2) {
+      const parsed = parseInt(lastArg, 10);
+      if (parsed < 1 || parsed > MAX_QTY) {
+        return message.reply(`Please enter a quantity between **1** and **${MAX_QTY.toLocaleString()}**.`);
+      }
+      quantity = parsed;
       nameArgs = args.slice(1, -1);
     }
 
-    const itemKey = nameArgs.join("_").toLowerCase().replace(/\s+/g, "_");
-    const itemNameLower = nameArgs.join(" ").toLowerCase();
-    const item = Object.values(SHOP_ITEMS).find(i =>
-      i.id === itemKey || i.name.toLowerCase().replace(/\s+/g, "_") === itemKey || i.name.toLowerCase() === itemNameLower
-    );
-
+    const item = findShopItem(nameArgs);
     if (!item) return message.reply("Item not found!");
     if (item.eventOnly || item.price <= 0) return message.reply("This item cannot be sold!");
 
@@ -180,34 +167,35 @@ async function execute(message, args, spawns, prefix) {
   if (subcommand === "use") {
     if (args.length < 2) return message.reply(`Usage: \`${prefix}shop use <item name> [pokemon number]\``);
 
-    const posVal = args.find(a => !isNaN(a) && a !== args[0]);
+    const restArgs = args.slice(1);
+    const badNum = restArgs.find(a => /^-?\d+$/.test(a) && (parseInt(a, 10) < 1 || parseInt(a, 10) > 2147483647));
+    if (badNum) return message.reply("Please provide a valid positive number.");
+
+    const numTokens = restArgs.filter(a => /^\d+$/.test(a));
+    const nameTokens = restArgs.filter(a => !/^\d+$/.test(a));
+
     let pokemonDbId = null;
-    if (posVal) {
-      const position = parseInt(posVal, 10);
+    if (numTokens.length > 0) {
+      const position = parseInt(numTokens[0], 10);
       pokemonDbId = await getPokemonIdByPosition(userId, position);
       if (!pokemonDbId) return message.reply("That Pokemon was not found in your collection.");
     } else {
       pokemonDbId = user.rows[0].selected_pokemon_id;
     }
 
-    const nameTokens = args.slice(1).filter(a => isNaN(a));
+    const useQty = numTokens.length > 1 ? Math.min(100, Math.max(1, parseInt(numTokens[1], 10))) : 1;
     const rawName = nameTokens.join(" ").toLowerCase();
-    const itemKey = nameTokens.join("_").toLowerCase().replace(/\s+/g, "_");
-
-    const item = Object.values(SHOP_ITEMS).find(i =>
-      i.id === itemKey || i.name.toLowerCase().replace(/\s+/g, "_") === itemKey || i.name.toLowerCase() === rawName ||
-      (i.isEvolutionItem && (i.id === rawName.replace(/\s+/g, "-") || i.name.toLowerCase() === rawName))
-    );
+    let item = findShopItem(nameTokens);
 
     if (!item) {
       if (rawName.includes("mint") || rawName.includes("nature")) {
-        const mintItem = SHOP_ITEMS.nature_mint;
-        return handleUseItem(message, userId, mintItem, pokemonDbId, args, prefix);
+        item = SHOP_ITEMS.nature_mint;
+      } else {
+        return message.reply("Item not found in the shop!");
       }
-      return message.reply("Item not found in the shop!");
     }
 
-    return handleUseItem(message, userId, item, pokemonDbId, args, prefix);
+    return handleUseItem(message, userId, item, pokemonDbId, nameTokens, useQty, prefix);
   }
 
   if (subcommand === "hold") {
@@ -272,7 +260,7 @@ async function execute(message, args, spawns, prefix) {
       await client.query("COMMIT");
 
       const data = getPokemonById(poke.rows[0].pokemon_id);
-      const name = poke.rows[0].nickname || (data ? capitalize(data.name) : `#${poke.rows[0].pokemon_id}`);
+      const name = poke.rows[0].nickname || speciesName(data, poke.rows[0].pokemon_id);
       return message.reply(`${SHOP_ITEMS[itemName].emoji} **${name}** is now holding a **${SHOP_ITEMS[itemName].name}**!`);
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
@@ -325,7 +313,7 @@ async function execute(message, args, spawns, prefix) {
       await client.query("COMMIT");
 
       const data = getPokemonById(poke.rows[0].pokemon_id);
-      const name = poke.rows[0].nickname || (data ? capitalize(data.name) : `#${poke.rows[0].pokemon_id}`);
+      const name = poke.rows[0].nickname || speciesName(data, poke.rows[0].pokemon_id);
       return message.reply(`Removed **${SHOP_ITEMS[heldItem]?.name || heldItem}** from **${name}** and returned it to your inventory.`);
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
@@ -350,6 +338,8 @@ async function execute(message, args, spawns, prefix) {
         desc += `${item.emoji} **${item.name}** x${row.quantity}\n`;
       }
     }
+    if (!desc) return message.reply(`Your inventory is empty! Use \`${prefix}shop buy <item>\` to purchase items.`);
+    if (desc.length > 4000) desc = desc.slice(0, 3950) + "\n…and more";
 
     const embed = new EmbedBuilder()
       .setTitle(`${message.author.username}'s Inventory`)
@@ -368,13 +358,14 @@ async function execute(message, args, spawns, prefix) {
 }
 
 // ── ITEM USE HANDLER (TRANSACTIONAL) ──────────────────────────────────────────
-async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
+async function handleUseItem(message, userId, item, pokemonDbId, nameTokens, useQty, prefix) {
   if (item.id === "rare_candy") {
     if (!pokemonDbId) return message.reply("Select a Pokemon first or specify a position!");
     const lock = await getPokemonLock(pokemonDbId);
     if (lock) return message.reply(`You cannot use items on this Pokemon — ${lock.reason}`);
 
     const client = await pool.connect();
+    let lvState = null;
     try {
       await client.query("BEGIN");
       const inv = await client.query("SELECT quantity FROM user_inventory WHERE user_id = $1 AND item_id = $2 FOR UPDATE", [userId, item.id]);
@@ -383,29 +374,28 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
         return message.reply(`You don't have any **${item.name}**!`);
       }
 
-      const poke = await client.query("SELECT * FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE", [pokemonDbId, userId]);
-      if (poke.rows.length === 0) {
+      const have = inv.rows[0].quantity;
+      const toUse = Math.min(useQty || 1, have);
+      const lvRes = await applyLevelUpTx(client, userId, pokemonDbId, toUse);
+      if (!lvRes || !lvRes.ok) {
         await client.query("ROLLBACK");
-        return message.reply("Pokemon not found.");
-      }
-      if (poke.rows[0].level >= 100) {
-        await client.query("ROLLBACK");
-        return message.reply("That Pokemon is already max level!");
+        return message.reply(lvRes?.reason === "max-level" ? "That Pokemon is already max level!" : "Pokemon not found.");
       }
 
-      await client.query("UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = $2", [userId, item.id]);
+      const consumed = lvRes.state.levelsGained;
+      await client.query("UPDATE user_inventory SET quantity = quantity - $1 WHERE user_id = $2 AND item_id = $3", [consumed, userId, item.id]);
       await client.query("DELETE FROM user_inventory WHERE user_id = $1 AND item_id = $2 AND quantity <= 0", [userId, item.id]);
       await client.query("COMMIT");
-
-      const { levelUpPokemon } = require("../utils/levelUpHelper");
-      await levelUpPokemon(userId, pokemonDbId, 1, message.channel);
-      return;
+      lvState = lvRes.state;
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
       return message.reply("Failed to use Rare Candy. Please try again.");
     } finally {
       client.release();
     }
+
+    await announceLevelUp(userId, pokemonDbId, lvState, message.channel);
+    return;
   }
 
   if (item.id === "iv_stone") {
@@ -430,8 +420,8 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
 
       const ivs = generateIVs();
       await client.query(
-        "UPDATE pokemon SET iv_hp = $1, iv_atk = $2, iv_def = $3, iv_spatk = $4, iv_spdef = $5, iv_spd = $6 WHERE id = $7",
-        [ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, pokemonDbId]
+        "UPDATE pokemon SET iv_hp = $1, iv_atk = $2, iv_def = $3, iv_spatk = $4, iv_spdef = $5, iv_spd = $6 WHERE id = $7 AND user_id = $8",
+        [ivs.hp, ivs.atk, ivs.def, ivs.spatk, ivs.spdef, ivs.spd, pokemonDbId, userId]
       );
       await client.query("UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = $2", [userId, item.id]);
       await client.query("DELETE FROM user_inventory WHERE user_id = $1 AND item_id = $2 AND quantity <= 0", [userId, item.id]);
@@ -439,7 +429,7 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
 
       const iv = totalIV(ivs);
       const data = getPokemonById(poke.rows[0].pokemon_id);
-      const name = poke.rows[0].nickname || (data ? capitalize(data.name) : `#${poke.rows[0].pokemon_id}`);
+      const name = poke.rows[0].nickname || speciesName(data, poke.rows[0].pokemon_id);
       return message.reply(`🔮 **${name}**'s IVs have been rerolled! New IV: **${iv}%**`);
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
@@ -454,16 +444,29 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
     const lock = await getPokemonLock(pokemonDbId);
     if (lock) return message.reply(`You cannot use items on this Pokemon — ${lock.reason}`);
 
-    const natureArg = args.slice(1).find(a => {
-      if (!isNaN(a)) return false;
+    const targetTokens = nameTokens.filter(a => {
       const lower = a.toLowerCase().replace(/_/g, " ");
       return lower !== "nature mint" && lower !== "nature_mint" && lower !== "mint" && lower !== "nature" && lower !== "use";
     });
+    const targetQuery = targetTokens.join(" ").toLowerCase().trim();
 
     let chosenNature = null;
-    if (natureArg) {
-      const found = Object.keys(NATURE_MODIFIERS).find(n => n.toLowerCase() === natureArg.toLowerCase());
-      if (found) chosenNature = found;
+    if (targetQuery) {
+      const exactNature = Object.keys(NATURE_MODIFIERS).find(n => n.toLowerCase() === targetQuery);
+      if (exactNature) {
+        chosenNature = exactNature;
+      } else {
+        const statKey = resolveStatAlias(targetQuery);
+        if (statKey) {
+          const matches = naturesBoosting(statKey);
+          chosenNature = matches[Math.floor(Math.random() * matches.length)];
+        } else {
+          return message.reply(
+            `Unknown nature or stat \`${targetQuery}\`.\n` +
+            `Examples: \`${prefix}shop use nature mint adamant 1\`, \`${prefix}shop use nature mint atk 1\`, or \`${prefix}shop use nature mint 1\` for random.`
+          );
+        }
+      }
     }
     const newNature = chosenNature || randomNature();
 
@@ -482,14 +485,14 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
         return message.reply("Pokemon not found.");
       }
 
-      await client.query("UPDATE pokemon SET nature = $1 WHERE id = $2", [newNature, pokemonDbId]);
+      await client.query("UPDATE pokemon SET nature = $1 WHERE id = $2 AND user_id = $3", [newNature, pokemonDbId, userId]);
       await client.query("UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = $2", [userId, item.id]);
       await client.query("DELETE FROM user_inventory WHERE user_id = $1 AND item_id = $2 AND quantity <= 0", [userId, item.id]);
       await client.query("COMMIT");
 
       const data = getPokemonById(poke.rows[0].pokemon_id);
-      const name = poke.rows[0].nickname || (data ? capitalize(data.name) : `#${poke.rows[0].pokemon_id}`);
-      return message.reply(`🌿 **${name}**'s nature changed to **${newNature}**!`);
+      const name = poke.rows[0].nickname || speciesName(data, poke.rows[0].pokemon_id);
+      return message.reply(`🌿 **${name}**'s nature changed to **${formatNature(newNature)}**!`);
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
       return message.reply("Failed to use Nature Mint. Please try again.");
@@ -503,16 +506,6 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
     const lock = await getPokemonLock(pokemonDbId);
     if (lock) return message.reply(`You cannot evolve this Pokemon — ${lock.reason}`);
 
-    const poke = await pool.query("SELECT * FROM pokemon WHERE id = $1 AND user_id = $2", [pokemonDbId, userId]);
-    if (poke.rows.length === 0) return message.reply("Pokemon not found.");
-
-    const data = getPokemonById(poke.rows[0].pokemon_id);
-    const evo = data?.evolutionTo?.find(e => e.item === item.id || e.item === item.name.toLowerCase().replace(/\s+/g, "-"));
-    if (!evo) return message.reply(`**${capitalize(data?.name || "This Pokémon")}** cannot evolve using **${item.name}**!`);
-
-    const evoTarget = getPokemonByName(evo.to);
-    if (!evoTarget) return message.reply("Evolution target data error.");
-
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -525,6 +518,28 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
         return message.reply(`You don't have any **${item.name}**!`);
       }
 
+      const poke = await client.query(
+        "SELECT * FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        [pokemonDbId, userId]
+      );
+      if (poke.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return message.reply("Pokemon not found.");
+      }
+
+      const data = getPokemonById(poke.rows[0].pokemon_id);
+      const evo = data?.evolutionTo?.find(e => e.item === item.id || e.item === item.name.toLowerCase().replace(/\s+/g, "-"));
+      if (!evo) {
+        await client.query("ROLLBACK");
+        return message.reply(`**${speciesName(data, poke.rows[0].pokemon_id) || "This Pokémon"}** cannot evolve using **${item.name}**!`);
+      }
+
+      const evoTarget = getPokemonByName(evo.to);
+      if (!evoTarget) {
+        await client.query("ROLLBACK");
+        return message.reply("Evolution target data error.");
+      }
+
       await client.query(
         "UPDATE user_inventory SET quantity = quantity - 1 WHERE user_id = $1 AND item_id = $2",
         [userId, item.id]
@@ -534,8 +549,8 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
         [userId, item.id]
       );
       await client.query(
-        "UPDATE pokemon SET pokemon_id = $1 WHERE id = $2",
-        [evoTarget.id, pokemonDbId]
+        "UPDATE pokemon SET pokemon_id = $1 WHERE id = $2 AND user_id = $3",
+        [evoTarget.id, pokemonDbId, userId]
       );
       await client.query(
         "INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -543,8 +558,8 @@ async function handleUseItem(message, userId, item, pokemonDbId, args, prefix) {
       );
       await client.query("COMMIT");
 
-      const oldName = poke.rows[0].nickname || capitalize(data.name);
-      return message.reply(`✨ What? **${oldName}** is evolving!\n\nCongratulations! Your **${oldName}** evolved into **${capitalize(evoTarget.name)}**!`);
+      const oldName = poke.rows[0].nickname || speciesName(data, poke.rows[0].pokemon_id);
+      return message.reply(`✨ What? **${oldName}** is evolving!\n\nCongratulations! Your **${oldName}** evolved into **${speciesName(evoTarget, evoTarget.id)}**!`);
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
       return message.reply("Evolution failed. Please try again.");
@@ -643,14 +658,18 @@ async function showCategory(message, user, prefix, catId) {
     .setDescription(`Your balance: **${(user.balance || 0).toLocaleString()}** Cybercoins\n*${cat.description}*\n\n`)
     .setColor(0x9b59b6);
 
-  // Chunk items into groups of 5 to strictly obey Discord 1024 char limits per field
-  for (let i = 0; i < items.length; i += 5) {
-    const chunk = items.slice(i, i + 5);
-    const chunkStr = chunk.map(item =>
-      `${item.emoji} **${item.name}** — **${item.price.toLocaleString()}** CC\n┗ \`${prefix}shop buy ${item.id}\` · ${item.description}`
-    ).join("\n\n");
-    const fieldTitle = items.length > 5 ? `${cat.name} (Part ${Math.floor(i / 5) + 1})` : "Available Items";
-    embed.addFields({ name: fieldTitle, value: chunkStr, inline: false });
+  if (items.length === 0) {
+    embed.addFields({ name: "Available Items", value: "No items currently available for purchase in this category.", inline: false });
+  } else {
+    // Chunk items into groups of 5 to strictly obey Discord 1024 char limits per field
+    for (let i = 0; i < items.length; i += 5) {
+      const chunk = items.slice(i, i + 5);
+      const chunkStr = chunk.map(item =>
+        `${item.emoji} **${item.name}** — **${item.price.toLocaleString()}** CC\n┗ \`${prefix}shop buy ${item.id}\` · ${item.description}`
+      ).join("\n\n");
+      const fieldTitle = items.length > 5 ? `${cat.name} (Part ${Math.floor(i / 5) + 1})` : "Available Items";
+      embed.addFields({ name: fieldTitle, value: chunkStr, inline: false });
+    }
   }
 
   embed.setFooter({ text: `${prefix}shop buy <item> [qty] | ${prefix}shop | ${prefix}shop inv` });
@@ -682,8 +701,12 @@ async function showShop(message, user, prefix) {
   // Evolution items summary (to stay strictly within Discord 1024-character limit)
   const evoItems = getPurchasableItems("evolution");
   if (evoItems.length) {
+    const prices = evoItems.map(i => i.price);
+    const minP = Math.min(...prices).toLocaleString();
+    const maxP = Math.max(...prices).toLocaleString();
+    const priceLabel = minP === maxP ? `${minP} Cybercoins each` : `${minP} – ${maxP} Cybercoins`;
     const stoneNames = evoItems.map(i => `${i.emoji} ${i.name}`).join(" · ");
-    const evoStr = `**Price:** 5,000 Cybercoins each\n\n${stoneNames}\n\n💡 *Use \`${prefix}shop evolution\` to browse all evolution stones and items!*`;
+    const evoStr = `**Price:** ${priceLabel}\n\n${stoneNames}\n\n💡 *Use \`${prefix}shop evolution\` to browse prices & IDs!*`;
     embed.addFields({ name: "🪨 Evolution Stones & Items", value: evoStr, inline: false });
   }
 

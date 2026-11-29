@@ -2,31 +2,19 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("
 const { pool } = require("../database");
 const { getPokemonById, getPokemonByName, getPokemonImage, getAllPokemon, searchPokemon } = require("../data/pokemonLoader");
 const { canMegaEvolve, canGmax, getMegaData, getGmaxData } = require("../data/mega");
-const { capitalize, getTypeEmoji } = require("../utils/helpers");
-
+const { capitalize, speciesName, getRegion, getTypeEmoji } = require("../utils/helpers");
 const { getRarityInfo } = require("../data/rarity");
-
-function getRegion(id) {
-  if (id <= 151) return "Kanto";
-  if (id <= 251) return "Johto";
-  if (id <= 386) return "Hoenn";
-  if (id <= 493) return "Sinnoh";
-  if (id <= 649) return "Unova";
-  if (id <= 721) return "Kalos";
-  if (id <= 809) return "Alola";
-  if (id <= 905) return "Galar";
-  return "Paldea";
-}
+const { MEGA_ART, GMAX_ART, artworkUrl } = require("../utils/formSprite");
 
 let cachedEvoFrom = null;
 function buildEvoFromMap() {
   if (cachedEvoFrom) return cachedEvoFrom;
   const allPokemon = getAllPokemon();
   const evoFrom = {};
-  for (const [id, p] of allPokemon) {
+  for (const [, p] of allPokemon) {
     if (p.evolutionTo && p.evolutionTo.length > 0) {
       for (const e of p.evolutionTo) {
-        const target = Array.from(allPokemon.values()).find(x => x.name === e.to);
+        const target = getPokemonByName(e.to);
         if (target) {
           evoFrom[target.id] = { fromName: p.name, fromId: p.id, method: e };
         }
@@ -38,22 +26,26 @@ function buildEvoFromMap() {
 }
 
 function getFullEvoChain(pokemonId) {
-  const allPokemon = getAllPokemon();
   const evoFrom = buildEvoFromMap();
 
   let baseId = pokemonId;
-  while (evoFrom[baseId]) {
+  const walked = new Set();
+  while (evoFrom[baseId] && !walked.has(baseId)) {
+    walked.add(baseId);
     baseId = evoFrom[baseId].fromId;
   }
 
   const chain = [];
+  const visited = new Set();
   function traverse(id) {
+    if (visited.has(id)) return;
+    visited.add(id);
     const p = getPokemonById(id);
     if (!p) return;
     chain.push(p);
     if (p.evolutionTo) {
       for (const e of p.evolutionTo) {
-        const target = Array.from(allPokemon.values()).find(x => x.name === e.to);
+        const target = getPokemonByName(e.to);
         if (target) traverse(target.id);
       }
     }
@@ -70,8 +62,8 @@ function formatEvoMethod(evo) {
 
 function buildMainEmbed(data, userId, caught) {
   const typeStr = data.types.map(t => `${getTypeEmoji(t)} ${capitalize(t)}`).join(" / ");
-  const region = data.region || getRegion(data.id);
-  const displayName = data.displayName || capitalize(data.name);
+  const region = data.region || getRegion(data.baseForm || data.id).name;
+  const displayName = speciesName(data, data.id);
   const rarity = getRarityInfo(data);
 
   // Catchable status
@@ -108,8 +100,8 @@ function buildMainEmbed(data, userId, caught) {
 
 function buildShinyEmbed(data, caught) {
   const typeStr = data.types.map(t => `${getTypeEmoji(t)} ${capitalize(t)}`).join(" / ");
-  const region = data.region || getRegion(data.id);
-  const displayName = data.displayName || capitalize(data.name);
+  const region = data.region || getRegion(data.baseForm || data.id).name;
+  const displayName = speciesName(data, data.id);
 
   let catchableStr;
   if (data.isEventPokemon) catchableStr = "🎉 Event Only";
@@ -145,11 +137,9 @@ function buildMegaEmbed(data, megaData) {
     .join(" | ");
 
   const label = megaData.isPrimal ? "Primal Reversion" : "Mega Evolution";
-  let formSuffix = megaData.isPrimal ? "-primal" : "-mega";
-  const megaNameLower = megaData.name.toLowerCase();
-  if (megaNameLower.includes(" x")) formSuffix = "-mega-x";
-  else if (megaNameLower.includes(" y")) formSuffix = "-mega-y";
-  const megaImage = `https://img.pokemondb.net/artwork/large/${getFormName(data.name)}${formSuffix}.jpg`;
+  const megaImage = megaData.imageUrl
+    || (MEGA_ART[data.id] ? artworkUrl(MEGA_ART[data.id]) : null)
+    || getPokemonImage(data.id);
 
   const embed = new EmbedBuilder()
     .setTitle(`#${data.id} — ${megaData.name}`)
@@ -157,7 +147,7 @@ function buildMegaEmbed(data, megaData) {
     .addFields(
       { name: "Base Stats", value: `HP: ${data.baseStats.hp} | ATK: ${data.baseStats.atk} | DEF: ${data.baseStats.def}\nSpA: ${data.baseStats.spatk} | SpD: ${data.baseStats.spdef} | SPD: ${data.baseStats.spd}`, inline: false },
       { name: "Stat Boosts", value: boostStr || "None", inline: false },
-      { name: "Requires", value: megaData.isPrimal ? "Primal Orb" : "Mega Stone", inline: true }
+      { name: "Requires", value: "Mega Stone (held item)", inline: true }
     )
     .setImage(megaImage)
     .setColor(0x9b59b6)
@@ -171,7 +161,9 @@ function buildGmaxEmbed(data, gmaxData) {
     .map(m => `${getTypeEmoji(m.type)} **${m.name}** — Power: ${m.power || "—"} | Acc: ${m.accuracy}%`)
     .join("\n");
 
-  const gmaxImage = gmaxData.gmaxImageUrl || `https://img.pokemondb.net/artwork/large/${getFormName(data.name)}-gigantamax.jpg`;
+  const gmaxImage = gmaxData.gmaxImageUrl
+    || (GMAX_ART[data.id] ? artworkUrl(GMAX_ART[data.id]) : null)
+    || getPokemonImage(data.id);
 
   const embed = new EmbedBuilder()
     .setTitle(`#${data.id} — ${gmaxData.name}`)
@@ -189,7 +181,6 @@ function buildGmaxEmbed(data, gmaxData) {
 
 function buildEvolutionEmbed(data) {
   const chain = getFullEvoChain(data.id);
-  const allPokemon = getAllPokemon();
 
   let evoStr = "";
   const seen = new Set();
@@ -201,11 +192,11 @@ function buildEvolutionEmbed(data) {
 
     const indent = depth > 0 ? "　".repeat(depth) + "↳ " : "";
     const highlight = id === data.id ? "**" : "";
-    evoStr += `${indent}${highlight}#${p.id} ${capitalize(p.name)}${highlight}\n`;
+    evoStr += `${indent}${highlight}#${p.id} ${speciesName(p, p.id)}${highlight}\n`;
 
     if (p.evolutionTo) {
       for (const e of p.evolutionTo) {
-        const target = Array.from(allPokemon.values()).find(x => x.name === e.to);
+        const target = getPokemonByName(e.to);
         if (target) {
           const method = formatEvoMethod(e);
           evoStr += `${"　".repeat(depth + 1)}*(${method})*\n`;
@@ -217,17 +208,19 @@ function buildEvolutionEmbed(data) {
 
   let baseId = data.id;
   const evoFrom = buildEvoFromMap();
-  while (evoFrom[baseId]) {
+  const walked = new Set();
+  while (evoFrom[baseId] && !walked.has(baseId)) {
+    walked.add(baseId);
     baseId = evoFrom[baseId].fromId;
   }
   buildChainStr(baseId);
 
   if (!evoStr || chain.length <= 1) {
-    evoStr = `#${data.id} ${capitalize(data.name)} does not evolve.`;
+    evoStr = `#${data.id} ${speciesName(data, data.id)} does not evolve.`;
   }
 
   const embed = new EmbedBuilder()
-    .setTitle(`#${data.id} — ${capitalize(data.name)} — Evolution Chain`)
+    .setTitle(`#${data.id} — ${speciesName(data, data.id)} — Evolution Chain`)
     .setDescription(evoStr.substring(0, 4000))
     .setThumbnail(getPokemonImage(data.id))
     .setColor(0x2ecc71)
@@ -318,8 +311,9 @@ async function execute(message, args, spawns, prefix) {
   const query = args.join(" ").toLowerCase();
 
   let data = null;
-  if (!isNaN(query)) {
-    data = getPokemonById(parseInt(query));
+  if (/^\d+$/.test(query)) {
+    const idNum = parseInt(query, 10);
+    if (idNum <= 2147483647) data = getPokemonById(idNum);
   }
   if (!data) {
     data = getPokemonByName(query);
@@ -329,7 +323,7 @@ async function execute(message, args, spawns, prefix) {
     if (results.length === 1) {
       data = results[0];
     } else if (results.length > 1) {
-      const list = results.slice(0, 10).map(p => `#${p.id} ${capitalize(p.name)}`).join("\n");
+      const list = results.slice(0, 10).map(p => `#${p.id} ${speciesName(p, p.id)}`).join("\n");
       const embed = new EmbedBuilder()
         .setTitle("Multiple Pokémon Found")
         .setDescription(`Did you mean one of these?\n\n${list}\n\nUse \`${prefix}dex <exact name>\` to view one.`)
@@ -391,7 +385,7 @@ async function execute(message, args, spawns, prefix) {
     }
 
     const newRow = buildButtons(pData, view);
-    await interaction.update({ embeds: [newEmbed], components: [newRow] });
+    await interaction.update({ embeds: [newEmbed], components: [newRow] }).catch(() => {});
   });
 
   collector.on("end", async () => {

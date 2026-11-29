@@ -1,29 +1,13 @@
 const { EmbedBuilder } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonByName, getPokemonImage } = require("../data/pokemonLoader");
-const { capitalize, getTypeEmoji, xpForLevel } = require("./helpers");
+const { capitalize, speciesName, getTypeEmoji, xpForLevel } = require("./helpers");
 const { getNewMovesAtLevel } = require("../data/learnsets");
 const { getPokemonLock } = require("./lockHelper");
-
-const prefixCache = new Map();
-const PREFIX_TTL = 5 * 60 * 1000;
+const { getPrefix: getCachedPrefix } = require("./configCache");
 
 async function getPrefix(messageChannel) {
-  const guildId = messageChannel?.guild?.id;
-  if (!guildId) return "c!";
-
-  const cached = prefixCache.get(guildId);
-  if (cached && Date.now() - cached.at < PREFIX_TTL) return cached.prefix;
-
-  let prefix = "c!";
-  try {
-    const res = await pool.query("SELECT prefix FROM server_config WHERE guild_id = $1", [guildId]);
-    if (res.rows.length > 0 && res.rows[0].prefix) prefix = res.rows[0].prefix;
-  } catch (err) {
-    // fall back to the default
-  }
-  prefixCache.set(guildId, { prefix, at: Date.now() });
-  return prefix;
+  return getCachedPrefix(messageChannel?.guild?.id);
 }
 
 /**
@@ -85,6 +69,31 @@ async function addXp(userId, pokemonDbId, amount, messageChannel) {
 }
 
 /**
+ * Applies whole-level gains inside a caller-owned SQL transaction (`client`),
+ * returning the state object so the caller can commit before calling `announceLevelUp`.
+ */
+async function applyLevelUpTx(client, userId, pokemonDbId, levelsToAdd) {
+  if (!(levelsToAdd > 0)) return null;
+  const res = await client.query(
+    "SELECT * FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
+    [pokemonDbId, userId]
+  );
+  if (res.rows.length === 0) return { ok: false, reason: "not-found" };
+
+  const p = res.rows[0];
+  if (p.level >= 100) return { ok: false, reason: "max-level" };
+
+  const newLevel = Math.min(100, p.level + levelsToAdd);
+  if (newLevel <= p.level) return { ok: false, reason: "max-level" };
+
+  const cap = newLevel >= 100 ? 0 : Math.max(0, xpForLevel(newLevel) - 1);
+  const xp = Math.min(p.xp || 0, cap);
+
+  await client.query("UPDATE pokemon SET level = $1, xp = $2 WHERE id = $3 AND user_id = $4", [newLevel, xp, pokemonDbId, userId]);
+  return { ok: true, state: { row: p, previousLevel: p.level, newLevel, levelsGained: newLevel - p.level, xp } };
+}
+
+/**
  * Grants whole levels directly (Rare Candy, admin tools) without touching the
  * XP bar — progress toward the next level is preserved rather than wiped.
  *
@@ -97,36 +106,13 @@ async function levelUpPokemon(userId, pokemonDbId, levelsToAdd, messageChannel) 
   let state = null;
   try {
     await client.query("BEGIN");
-    const res = await client.query(
-      "SELECT * FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
-      [pokemonDbId, userId]
-    );
-    if (res.rows.length === 0) {
+    const res = await applyLevelUpTx(client, userId, pokemonDbId, levelsToAdd);
+    if (!res || !res.ok) {
       await client.query("ROLLBACK");
       return null;
     }
-
-    const p = res.rows[0];
-    if (p.level >= 100) {
-      await client.query("ROLLBACK");
-      return null;
-    }
-
-    const newLevel = Math.min(100, p.level + levelsToAdd);
-    if (newLevel <= p.level) {
-      await client.query("ROLLBACK");
-      return null;
-    }
-
-    // Cap the bar rather than clearing it: a Pokemon sitting on 400/450 XP
-    // shouldn't lose that progress because it ate a Rare Candy.
-    const cap = newLevel >= 100 ? 0 : Math.max(0, xpForLevel(newLevel) - 1);
-    const xp = Math.min(p.xp || 0, cap);
-
-    await client.query("UPDATE pokemon SET level = $1, xp = $2 WHERE id = $3", [newLevel, xp, pokemonDbId]);
+    state = res.state;
     await client.query("COMMIT");
-
-    state = { row: p, previousLevel: p.level, newLevel, levelsGained: newLevel - p.level, xp };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -145,7 +131,7 @@ async function announceLevelUp(userId, pokemonDbId, state, messageChannel) {
   if (!data) return null;
 
   const prefix = await getPrefix(messageChannel);
-  const displayName = p.nickname || capitalize(data.displayName || data.name);
+  const displayName = p.nickname || speciesName(data, p.pokemon_id);
 
   const newMoves = [];
   const seen = new Set();
@@ -195,16 +181,19 @@ async function evolveChain(userId, pokemonDbId, row, data, level, messageChannel
 
   let currentData = data;
   let evolvedTarget = null;
-  let activeName = row.nickname || capitalize(data.displayName || data.name);
+  let activeName = row.nickname || speciesName(data, row.pokemon_id);
   let guard = 0;
 
   while (currentData && guard++ < 10) {
     const candidates = (currentData.evolutionTo || []).filter(
       evo => !evo.item &&
-        (evo.trigger === "level-up" || !evo.trigger) &&
+        (evo.trigger === "level-up" || evo.trigger === "other" || !evo.trigger) &&
         evo.level && level >= evo.level
     );
     if (candidates.length === 0) break;
+
+    // Re-check lock on each iteration before mutating DB.
+    if (await getPokemonLock(pokemonDbId)) break;
 
     // Wurmple and Tyrogue branch at a single level — pick one so both
     // outcomes are actually reachable instead of always taking branch 0.
@@ -212,28 +201,48 @@ async function evolveChain(userId, pokemonDbId, row, data, level, messageChannel
     const evoTarget = getPokemonByName(evo.to);
     if (!evoTarget) break;
 
+    const client = await pool.connect();
+    let updated = false;
     try {
-      // The nickname used to be wiped on every evolution.
-      await pool.query("UPDATE pokemon SET pokemon_id = $1 WHERE id = $2", [evoTarget.id, pokemonDbId]);
-      await pool.query(
-        "INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        [userId, evoTarget.id]
+      await client.query("BEGIN");
+      const own = await client.query(
+        "SELECT id FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        [pokemonDbId, userId]
       );
+      const listed = await client.query(
+        "SELECT 1 FROM market_listings WHERE pokemon_db_id = $1 LIMIT 1",
+        [pokemonDbId]
+      );
+      if (own.rows.length > 0 && listed.rows.length === 0) {
+        // The nickname used to be wiped on every evolution.
+        await client.query("UPDATE pokemon SET pokemon_id = $1 WHERE id = $2 AND user_id = $3", [evoTarget.id, pokemonDbId, userId]);
+        await client.query(
+          "INSERT INTO pokedex (user_id, pokemon_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+          [userId, evoTarget.id]
+        );
+        await client.query("COMMIT");
+        updated = true;
+      } else {
+        await client.query("ROLLBACK");
+      }
     } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
       console.error("Evolution update failed:", err);
-      break;
+    } finally {
+      client.release();
     }
+    if (!updated) break;
 
     const previousName = activeName;
     evolvedTarget = evoTarget;
     // A nicknamed Pokémon keeps its nickname, so only the species label changes.
-    activeName = row.nickname || capitalize(evoTarget.displayName || evoTarget.name);
+    activeName = row.nickname || speciesName(evoTarget, evoTarget.id);
 
     if (messageChannel) {
       const evoEmbed = new EmbedBuilder()
         .setTitle("🎉 What? Your Pokémon is evolving!")
         .setDescription(
-          `Your ${row.shiny ? "✨ " : ""}**${previousName}** evolved into **${capitalize(evoTarget.displayName || evoTarget.name)}**!` +
+          `Your ${row.shiny ? "✨ " : ""}**${previousName}** evolved into **${speciesName(evoTarget, evoTarget.id)}**!` +
           (row.nickname ? `\n\nIt kept the nickname **${row.nickname}**.` : "")
         )
         .setColor(0x9b59b6)
@@ -247,4 +256,4 @@ async function evolveChain(userId, pokemonDbId, row, data, level, messageChannel
   return evolvedTarget;
 }
 
-module.exports = { addXp, levelUpPokemon, evolveChain };
+module.exports = { addXp, levelUpPokemon, applyLevelUpTx, announceLevelUp, evolveChain };

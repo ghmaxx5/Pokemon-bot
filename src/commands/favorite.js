@@ -1,6 +1,6 @@
 const { pool } = require("../database");
 const { getPokemonById } = require("../data/pokemonLoader");
-const { capitalize } = require("../utils/helpers");
+const { speciesName } = require("../utils/helpers");
 const { getPokemonIdByPosition } = require("../utils/positionHelper");
 
 async function execute(message, args, spawns, prefix) {
@@ -15,15 +15,15 @@ async function execute(message, args, spawns, prefix) {
 
   let pokemonDbId;
   if (args.length > 0 && /^\d+$/.test(args[0])) {
-    // These are collection positions, not raw database ids — passing the raw id
-    // meant the command only worked by accident for the very first trainer.
     pokemonDbId = await getPokemonIdByPosition(userId, args[0]);
     if (!pokemonDbId) {
-      // Fall back to a raw database id so anyone used to the old behaviour
-      // (and any saved id from `c!info`) still works.
+      const rawId = parseInt(args[0], 10);
+      if (rawId < 1 || rawId > 2147483647) {
+        return message.reply("You don't have a Pokémon at that position.");
+      }
       const raw = await pool.query(
         "SELECT id FROM pokemon WHERE id = $1 AND user_id = $2",
-        [parseInt(args[0], 10), userId]
+        [rawId, userId]
       );
       if (raw.rows.length === 0) return message.reply("You don't have a Pokémon at that position.");
       pokemonDbId = raw.rows[0].id;
@@ -42,22 +42,18 @@ async function execute(message, args, spawns, prefix) {
   if (result.rows.length === 0) return message.reply("That Pokémon wasn't found in your collection.");
 
   const p = result.rows[0];
-  // `c!unfav` should always unfavorite, `c!fav` should always favorite, and a
-  // bare `c!favorite` toggles.
   const newFav = ["unfav", "unfavorite"].includes(invokedAs) ? false
     : ["fav", "favorite"].includes(invokedAs) && p.favorite ? false
     : !p.favorite;
 
+  const data = getPokemonById(p.pokemon_id);
+  const name = p.nickname || speciesName(data, p.pokemon_id);
+
   if (newFav === p.favorite) {
-    const data = getPokemonById(p.pokemon_id);
-    const name = p.nickname || (data ? capitalize(data.displayName || data.name) : `#${p.pokemon_id}`);
     return message.reply(newFav ? `**${name}** is already favorited.` : `**${name}** isn't favorited.`);
   }
 
   await pool.query("UPDATE pokemon SET favorite = $1 WHERE id = $2 AND user_id = $3", [newFav, pokemonDbId, userId]);
-
-  const data = getPokemonById(p.pokemon_id);
-  const name = p.nickname || (data ? capitalize(data.displayName || data.name) : `#${p.pokemon_id}`);
 
   return message.reply(
     newFav

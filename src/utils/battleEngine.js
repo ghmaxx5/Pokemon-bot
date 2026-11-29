@@ -6,9 +6,9 @@
 
 const { getEffectiveness } = require("../data/types");
 const { calcHP, calcStat, applyStage, accuracyStageMultiplier } = require("./statCalc");
-const { getEquippedMoves } = require("../data/moves");
+const { getEquippedMoves, getMoveByName } = require("../data/moves");
 const { getMegaData, getGmaxData } = require("../data/mega");
-const { capitalize } = require("./helpers");
+const { speciesName } = require("./helpers");
 
 const STAT_KEYS = ["atk", "def", "spatk", "spdef", "spd"];
 
@@ -120,19 +120,19 @@ function battleName(poke) {
   let prefix = "";
   if (poke.megaEvolved) prefix = poke.megaData?.isPrimal ? "Primal " : "Mega ";
   else if (poke.gmaxed) prefix = "G-Max ";
-  return `${poke.shiny ? "✨ " : ""}${prefix}${poke.nickname || capitalize(poke.data.name)}`;
+  return `${poke.shiny ? "✨ " : ""}${prefix}${poke.nickname || speciesName(poke.data, poke.pokemon_id)}`;
 }
 
 function hpBar(current, max, width = 20) {
   const pct = Math.max(0, Math.min(1, max > 0 ? current / max : 0));
-  const filled = Math.round(pct * width);
+  const filled = Math.max(0, Math.min(width, Math.round(pct * width)));
   const char = pct > 0.5 ? "🟩" : pct > 0.2 ? "🟨" : "🟥";
   return `${char} \`[${"█".repeat(filled)}${"░".repeat(width - filled)}]\` **${current}**/${max} HP`;
 }
 
 function miniBar(current, max, width = 10) {
   const pct = Math.max(0, Math.min(1, max > 0 ? current / max : 0));
-  const filled = Math.round(pct * width);
+  const filled = Math.max(0, Math.min(width, Math.round(pct * width)));
   return `[${"█".repeat(filled)}${"░".repeat(width - filled)}]`;
 }
 
@@ -154,13 +154,18 @@ function statusTag(poke) {
 function currentMoves(poke) {
   if (poke.gmaxed && poke.gmaxData?.gmaxMoves) {
     if (!poke._gmaxMoveState || poke._gmaxMoveState.length !== poke.gmaxData.gmaxMoves.length) {
-      poke._gmaxMoveState = poke.gmaxData.gmaxMoves.map(m => ({
-        ...m,
-        category: m.category || (m.power > 0 ? "physical" : "status"),
-        pp: m.pp || 5,
-        maxPp: m.pp || 5,
-        effect: m.effect || (m.isProtect ? { isProtect: true } : undefined)
-      }));
+      const preferSpecial = effStat(poke, "spatk", { ignoreStages: true }) > effStat(poke, "atk", { ignoreStages: true });
+      poke._gmaxMoveState = poke.gmaxData.gmaxMoves.map(m => {
+        const knownCategory = getMoveByName(m.name)?.category;
+        const defaultCat = m.power > 0 ? (preferSpecial ? "special" : "physical") : "status";
+        return {
+          ...m,
+          category: m.category || knownCategory || defaultCat,
+          pp: m.pp || 5,
+          maxPp: m.pp || 5,
+          effect: m.effect || getMoveByName(m.name)?.effect || (m.isProtect ? { isProtect: true } : undefined)
+        };
+      });
     }
     return poke._gmaxMoveState;
   }
@@ -171,7 +176,7 @@ function currentMoves(poke) {
 
 function applyMega(poke) {
   const md = poke.megaData;
-  if (!md) return null;
+  if (!md || poke.megaEvolved || poke.gmaxed || !poke.canMega) return null;
   poke.megaEvolved = true;
   poke.canMega = false;
   poke.activeTypes = md.types ? [...md.types] : poke.activeTypes;
@@ -185,7 +190,7 @@ function applyMega(poke) {
 }
 
 function applyGmax(poke) {
-  if (!poke.gmaxData) return null;
+  if (!poke.gmaxData || poke.gmaxed || poke.megaEvolved || !poke.canGmax) return null;
   poke.gmaxed = true;
   poke.canGmax = false;
   poke.gmaxTurns = 3;
@@ -349,6 +354,7 @@ function onSwitchOut(poke) {
   poke.mustRecharge = false;
   poke.chargedMove = null;
   poke.flinched = false;
+  poke.zPowered = false;
 }
 
 /**
@@ -472,6 +478,7 @@ function performMove(attacker, defender, move, log) {
 
   // ── Protect ──
   if (actual.isProtect || actual.effect?.isProtect) {
+    attacker.zPowered = false;
     const odds = 1 / Math.pow(2, attacker.protectStreak);
     if (Math.random() < odds) {
       attacker.protecting = true;
@@ -574,8 +581,9 @@ function performMove(attacker, defender, move, log) {
     result.attackerFainted = attacker.currentHp <= 0;
   }
 
-  if (eff.status && defender.currentHp > 0 && Math.random() * 100 < (eff.chance ?? 100)) {
-    applyStatus(defender, eff.status, log);
+  if (eff.status && Math.random() * 100 < (eff.chance ?? 100)) {
+    const statusTarget = eff.target === "self" ? attacker : defender;
+    if (statusTarget.currentHp > 0) applyStatus(statusTarget, eff.status, log);
   }
 
   if (eff.boost && Math.random() * 100 < (eff.chance ?? 100)) {
