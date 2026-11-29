@@ -7,7 +7,7 @@
 const { getEffectiveness } = require("../data/types");
 const { calcHP, calcStat, applyStage, accuracyStageMultiplier } = require("./statCalc");
 const { getEquippedMoves, getMoveByName } = require("../data/moves");
-const { getMegaData, getGmaxData } = require("../data/mega");
+const { getMegaData, getMegaYData, getGmaxData } = require("../data/mega");
 const { speciesName } = require("./helpers");
 
 const STAT_KEYS = ["atk", "def", "spatk", "spdef", "spd"];
@@ -36,6 +36,7 @@ function prepareBattlePokemon(row, data) {
   const maxHp = calcHP(data.baseStats.hp, row.iv_hp, row.level);
   const heldItem = row.held_item || null;
   const megaData = heldItem === "mega_stone" ? getMegaData(row.pokemon_id) : null;
+  const megaYData = heldItem === "mega_stone" ? getMegaYData(row.pokemon_id) : null;
   const gmaxData = heldItem === "gmax_ring" ? getGmaxData(row.pokemon_id) : null;
 
   const moves = getEquippedMoves(
@@ -53,11 +54,13 @@ function prepareBattlePokemon(row, data) {
     baseMaxHp: maxHp,
     moves,
     canMega: !!megaData,
+    canMegaY: !!megaYData,
     canGmax: !!gmaxData,
     canZMove,
     zUsed: false,
     zPowered: false,
     megaData,
+    megaYData,
     gmaxData,
     megaEvolved: false,
     gmaxed: false,
@@ -117,10 +120,15 @@ function displayStats(poke) {
 // ── Presentation ──────────────────────────────────────────────────────
 
 function battleName(poke) {
-  let prefix = "";
-  if (poke.megaEvolved) prefix = poke.megaData?.isPrimal ? "Primal " : "Mega ";
-  else if (poke.gmaxed) prefix = "G-Max ";
-  return `${poke.shiny ? "✨ " : ""}${prefix}${poke.nickname || speciesName(poke.data, poke.pokemon_id)}`;
+  const star = poke.shiny ? "✨ " : "";
+  if (poke.megaEvolved && poke.megaData?.name) {
+    if (!poke.nickname) return `${star}${poke.megaData.name}`;
+    const prefix = poke.megaData.isPrimal ? "Primal " : "Mega ";
+    const variantSuffix = / [XY]$/.test(poke.megaData.name) ? poke.megaData.name.slice(-2) : "";
+    return `${star}${prefix}${poke.nickname}${variantSuffix}`;
+  }
+  const prefix = poke.gmaxed ? "G-Max " : "";
+  return `${star}${prefix}${poke.nickname || speciesName(poke.data, poke.pokemon_id)}`;
 }
 
 function hpBar(current, max, width = 20) {
@@ -174,11 +182,13 @@ function currentMoves(poke) {
 
 // ── Transformations ───────────────────────────────────────────────────
 
-function applyMega(poke) {
-  const md = poke.megaData;
+function applyMega(poke, variant = "x") {
+  const md = variant === "y" && poke.megaYData ? poke.megaYData : poke.megaData;
   if (!md || poke.megaEvolved || poke.gmaxed || !poke.canMega) return null;
+  poke.megaData = md;
   poke.megaEvolved = true;
   poke.canMega = false;
+  poke.canMegaY = false;
   poke.activeTypes = md.types ? [...md.types] : poke.activeTypes;
   poke.baseBoosts = { ...poke.baseBoosts, ...(md.statBoost || {}) };
   const newMax = calcHP(poke.data.baseStats.hp + (md.statBoost?.hp || 0), poke.iv_hp, poke.level);
@@ -186,7 +196,7 @@ function applyMega(poke) {
     poke.currentHp += newMax - poke.maxHp;
     poke.maxHp = newMax;
   }
-  return md.isPrimal ? "Primal Reversion" : "Mega Evolution";
+  return md.isPrimal ? "Primal Reversion" : md.name || "Mega Evolution";
 }
 
 function applyGmax(poke) {

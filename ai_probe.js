@@ -57,7 +57,7 @@ function run(playerNames, aiNames, label, heldForAi) {
       aiMove = { isSwitchOnly: true, name: "Switch" };
     } else {
       if (plan.transform === "gmax") { E.applyGmax(p2); transformed++; log.push(`T${turn} GMAX ${E.battleName(p2)} (hp ${p2.currentHp}/${p2.maxHp})`); }
-      else if (plan.transform === "mega") { E.applyMega(p2); transformed++; log.push(`T${turn} MEGA ${E.battleName(p2)} (hp ${p2.currentHp}/${p2.maxHp})`); }
+      else if (plan.transform === "mega" || plan.transform === "megay") { E.applyMega(p2, plan.transform === "megay" ? "y" : "x"); transformed++; log.push(`T${turn} MEGA ${E.battleName(p2)} (hp ${p2.currentHp}/${p2.maxHp})`); }
       aiMove = AI.chooseMove(b, b.p2Active, p1);
     }
 

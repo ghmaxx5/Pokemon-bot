@@ -61,6 +61,7 @@ function prepareScene(battle) {
     urls.push(...spriteCandidates(poke));
     // The form the engine would grant if this Pokemon transforms mid-battle.
     if (poke.canMega) urls.push(...spriteCandidates({ ...poke, megaEvolved: true }));
+    if (poke.canMegaY && poke.megaYData) urls.push(...spriteCandidates({ ...poke, megaEvolved: true, megaData: poke.megaYData }));
     if (poke.canGmax) urls.push(...spriteCandidates({ ...poke, gmaxed: true }));
   }
   prefetch(urls);
@@ -275,8 +276,14 @@ function buildActionRows(battle, poke, prefix, { allowSwitch = true } = {}) {
   if (canMega) {
     row.addComponents(new ButtonBuilder()
       .setCustomId(`${prefix}_mega`)
-      .setLabel(poke.megaData?.isPrimal ? "Primal Reversion" : "Mega Evolve")
+      .setLabel(poke.megaData?.isPrimal ? "Primal Reversion" : (poke.canMegaY ? "Mega X" : "Mega Evolve"))
       .setEmoji("💎").setStyle(ButtonStyle.Danger));
+  }
+  if (canMega && poke.canMegaY) {
+    row.addComponents(new ButtonBuilder()
+      .setCustomId(`${prefix}_megay`)
+      .setLabel("Mega Y")
+      .setEmoji("🔥").setStyle(ButtonStyle.Danger));
   }
   if (canGmax) {
     row.addComponents(new ButtonBuilder()
@@ -985,12 +992,14 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
       }
 
       // ── Mega / Gigantamax / Z-Power: transform now, then still pick a move ──
-      if (id === `${prefix}_mega` || id === `${prefix}_gmax` || id === `${prefix}_zmove`) {
+      if (id === `${prefix}_mega` || id === `${prefix}_megay` || id === `${prefix}_gmax` || id === `${prefix}_zmove`) {
         let text;
-        if (id === `${prefix}_mega`) {
-          const kind = E.applyMega(poke);
+        if (id === `${prefix}_mega` || id === `${prefix}_megay`) {
+          const kind = E.applyMega(poke, id === `${prefix}_megay` ? "y" : "x");
           if (!kind) return interaction.deferUpdate().catch(() => {});
-          text = `💎 **${E.battleName(poke)}** triggered ${kind}!`;
+          text = poke.megaData?.isPrimal
+            ? `💎 **${E.battleName(poke)}** underwent **Primal Reversion**!`
+            : `💎 **${E.battleName(poke)}** Mega Evolved into **${kind}**!`;
         } else if (id === `${prefix}_gmax`) {
           const form = E.applyGmax(poke);
           if (!form) return interaction.deferUpdate().catch(() => {});
@@ -1069,8 +1078,8 @@ async function collectTurnAI(battle) {
       if (plan.transform === "gmax") {
         const form = E.applyGmax(p2);
         if (form) state.p2Transform = `💍 🤖 **${E.battleName(p2)}** Gigantamaxed into **${form}**!`;
-      } else if (plan.transform === "mega") {
-        const kind = E.applyMega(p2);
+      } else if (plan.transform === "mega" || plan.transform === "megay") {
+        const kind = E.applyMega(p2, plan.transform === "megay" ? "y" : "x");
         if (kind) state.p2Transform = `💎 🤖 **${E.battleName(p2)}** triggered ${kind}!`;
       } else if (plan.transform === "z") {
         if (E.applyZPower(p2)) state.p2Transform = `⚡ 🤖 **${E.battleName(p2)}** gathered **Z-Power**!`;

@@ -501,8 +501,15 @@ function chooseTransform(ai, self, foe, ctx) {
 
   if (self.canMega && !self.megaEvolved && !self.gmaxed) {
     // A Mega is permanent for the battle, so spend it early on something staying in.
-    if (hpFrac > 0.45 && ctx.threat.turnsToKO >= 2) return "mega";
-    if (dying && hpFrac > 0.25) return "mega"; // stat jump may outrun the KO
+    const wantMega = (hpFrac > 0.45 && ctx.threat.turnsToKO >= 2) || (dying && hpFrac > 0.25);
+    if (wantMega) {
+      if (self.canMegaY && self.megaYData) {
+        const specPow = self.moves.filter(m => m.category === "special" && (m.pp ?? 0) > 0).reduce((s, m) => s + (m.power || 0), 0);
+        const physPow = self.moves.filter(m => m.category === "physical" && (m.pp ?? 0) > 0).reduce((s, m) => s + (m.power || 0), 0);
+        if (specPow >= physPow) return "megay";
+      }
+      return "mega";
+    }
   }
 
   return null;

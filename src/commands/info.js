@@ -2,7 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("
 const { pool } = require("../database");
 const { getPokemonById, getPokemonImage } = require("../data/pokemonLoader");
 const { capitalize, speciesName, getRegion, totalIV, getTypeEmoji, getStatBar, xpForLevel } = require("../utils/helpers");
-const { getMegaData, getGmaxData } = require("../data/mega");
+const { getMegaData, getMegaYData, getGmaxData } = require("../data/mega");
 const { getAvailableMoves } = require("../data/learnsets");
 const { getMoveByName } = require("../data/moves");
 const { getRarityInfo } = require("../data/rarity");
@@ -31,9 +31,10 @@ async function buildEmbed(p, data, position, total, prefix) {
   const natureStr = formatNature(p.nature);
 
   const megaData = getMegaData(p.pokemon_id);
+  const megaYData = getMegaYData(p.pokemon_id);
   const gmaxData = getGmaxData(p.pokemon_id);
   let compatStr = "";
-  if (megaData) compatStr += `💎 **${megaData.isPrimal ? "Primal Reversion" : "Mega Evolution"}:** ${megaData.name}\n`;
+  if (megaData) compatStr += `💎 **${megaData.isPrimal ? "Primal Reversion" : "Mega Evolution"}:** ${megaData.name}${megaYData ? ` / ${megaYData.name}` : ""}\n`;
   if (gmaxData) compatStr += `💍 **Gigantamax:** ${gmaxData.name}\n`;
 
   const equippedMoves = [p.move1, p.move2, p.move3, p.move4].filter(Boolean);

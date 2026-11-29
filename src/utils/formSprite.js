@@ -34,6 +34,10 @@ const MEGA_ART = {
   460: 10060, 475: 10068, 531: 10069, 719: 10075
 };
 
+const MEGA_Y_ART = {
+  6: 10035, 150: 10044
+};
+
 // dex id -> PokeAPI form id for the Gigantamax form. 890 is Eternamax rather
 // than a G-Max, which is the form this bot's Eternatus takes.
 const GMAX_ART = {
@@ -75,6 +79,7 @@ function spriteCandidates(poke) {
     if (poke.data?.name) urls.push(`https://img.pokemondb.net/artwork/large/${dbSlug(poke.data.name)}-gigantamax.jpg`);
   } else if (poke.megaEvolved) {
     if (poke.megaData?.imageUrl) urls.push(poke.megaData.imageUrl);
+    if (poke.megaData?.artId) urls.push(artworkUrl(poke.megaData.artId));
     if (MEGA_ART[dexId]) urls.push(artworkUrl(MEGA_ART[dexId]));
     // Derive the slug from the FORM name ("Mega Charizard X" -> charizard-mega-x)
     // rather than the species name, which is what the old code got wrong.
@@ -119,11 +124,11 @@ async function loadBattleSprite(poke) {
 function hasFormArtwork(poke) {
   if (!poke) return false;
   if (poke.gmaxed) return !!(poke.gmaxData?.gmaxImageUrl || GMAX_ART[poke.pokemon_id]);
-  if (poke.megaEvolved) return !!(poke.megaData?.imageUrl || MEGA_ART[poke.pokemon_id]);
+  if (poke.megaEvolved) return !!(poke.megaData?.imageUrl || poke.megaData?.artId || MEGA_ART[poke.pokemon_id]);
   return true;
 }
 
 module.exports = {
-  MEGA_ART, GMAX_ART, ARTWORK_BASE,
+  MEGA_ART, MEGA_Y_ART, GMAX_ART, ARTWORK_BASE,
   artworkUrl, spriteCandidates, bestSpriteUrl, loadBattleSprite, hasFormArtwork
 };

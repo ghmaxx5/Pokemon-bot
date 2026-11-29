@@ -46,6 +46,11 @@ const MEGA_POKEMON = {
   719: { name: "Mega Diancie", types: ["rock", "fairy"], statBoost: { hp: 0, atk: 60, def: -40, spatk: 60, spdef: -40, spd: 60 } }
 };
 
+const MEGA_Y_POKEMON = {
+  6: { name: "Mega Charizard Y", types: ["fire", "flying"], statBoost: { hp: 0, atk: 20, def: 0, spatk: 50, spdef: 30, spd: 0 }, artId: 10035 },
+  150: { name: "Mega Mewtwo Y", types: ["psychic"], statBoost: { hp: 0, atk: 40, def: -20, spatk: 40, spdef: 30, spd: 10 }, artId: 10044 }
+};
+
 const PRIMAL_POKEMON = {
   382: { name: "Primal Kyogre", types: ["water"], statBoost: { hp: 0, atk: 30, def: 20, spatk: 50, spdef: 20, spd: -10 } },
   383: { name: "Primal Groudon", types: ["ground", "fire"], statBoost: { hp: 0, atk: 50, def: 20, spatk: 30, spdef: 20, spd: -10 } }
@@ -344,7 +349,7 @@ const GMAX_POKEMON = {
   // ── Eternamax Eternatus ──────────────────────────────────────
   890: {
     name: "Eternamax Eternatus",
-    gmaxImageUrl: "https://raw.githubusercontent.com/ghmaxx5/Pokemon-bot/main/assets/event/eternatus-eternamax.jpg",
+    gmaxImageUrl: "https://media.githubusercontent.com/media/ghmaxx5/Pokemon-bot/main/assets/event/eternatus-eternamax.jpg",
     gmaxMoves: [
       { name: "Eternabeam",       power: 160, accuracy: 90,  type: "dragon" },
       { name: "G-Max Centiferno", power: 150, accuracy: 95,  type: "fire"   },
@@ -358,14 +363,23 @@ function canMegaEvolve(pokemonId) {
   return MEGA_POKEMON[pokemonId] || PRIMAL_POKEMON[pokemonId] || null;
 }
 
+function canMegaEvolveY(pokemonId) {
+  return MEGA_Y_POKEMON[pokemonId] || null;
+}
+
 function canGmax(pokemonId) {
   return GMAX_POKEMON[pokemonId] || null;
 }
 
-function getMegaData(pokemonId) {
+function getMegaData(pokemonId, variant = "x") {
+  if (variant === "y" && MEGA_Y_POKEMON[pokemonId]) return { ...MEGA_Y_POKEMON[pokemonId], isPrimal: false };
   if (PRIMAL_POKEMON[pokemonId]) return { ...PRIMAL_POKEMON[pokemonId], isPrimal: true };
   if (MEGA_POKEMON[pokemonId]) return { ...MEGA_POKEMON[pokemonId], isPrimal: false };
   return null;
+}
+
+function getMegaYData(pokemonId) {
+  return MEGA_Y_POKEMON[pokemonId] ? { ...MEGA_Y_POKEMON[pokemonId], isPrimal: false } : null;
 }
 
 function getGmaxData(pokemonId) {
@@ -378,4 +392,8 @@ function getGmaxMoves(pokemonId) {
   return data.gmaxMoves;
 }
 
-module.exports = { MEGA_POKEMON, PRIMAL_POKEMON, GMAX_POKEMON, canMegaEvolve, canGmax, getMegaData, getGmaxData, getGmaxMoves };
+module.exports = {
+  MEGA_POKEMON, MEGA_Y_POKEMON, PRIMAL_POKEMON, GMAX_POKEMON,
+  canMegaEvolve, canMegaEvolveY, canGmax,
+  getMegaData, getMegaYData, getGmaxData, getGmaxMoves
+};

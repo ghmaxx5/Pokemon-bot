@@ -1,4 +1,30 @@
+const fs = require("fs");
+const path = require("path");
 const { loadImage } = require("@napi-rs/canvas");
+
+const REPO_ROOT = path.resolve(__dirname, "../..");
+
+/**
+ * If `url` points at this repo's `assets/` directory and the real binary asset
+ * exists locally (ignoring <300-byte Git LFS pointer text stubs), load it from
+ * disk so event renders don't depend on network availability.
+ */
+function resolveLocalRepoAsset(url) {
+  const m = String(url).match(/ghmaxx5\/Pokemon-bot\/[^/]+\/(assets\/[^?#]+)/i);
+  if (!m) return null;
+  const normalized = path.normalize(m[1]).replace(/^([/\\])+/, "");
+  const fullPath = path.resolve(REPO_ROOT, normalized);
+  if (!fullPath.startsWith(REPO_ROOT + path.sep)) return null;
+  try {
+    const buf = fs.readFileSync(fullPath);
+    if (buf.length < 300 && buf.subarray(0, 24).toString("utf8").startsWith("version https://git-lfs")) {
+      return null;
+    }
+    return buf;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Shared sprite cache.
@@ -52,7 +78,8 @@ async function getSprite(url) {
 
   const promise = (async () => {
     try {
-      const img = await loadImage(url);
+      const localBuf = resolveLocalRepoAsset(url);
+      const img = await loadImage(localBuf || url);
       touchLru(url, img);
       return img;
     } catch (err) {

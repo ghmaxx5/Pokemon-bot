@@ -1,7 +1,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonByName, getPokemonImage, getAllPokemon, searchPokemon } = require("../data/pokemonLoader");
-const { canMegaEvolve, canGmax, getMegaData, getGmaxData } = require("../data/mega");
+const { canMegaEvolve, canMegaEvolveY, canGmax, getMegaData, getMegaYData, getGmaxData } = require("../data/mega");
 const { capitalize, speciesName, getRegion, getTypeEmoji } = require("../utils/helpers");
 const { getRarityInfo } = require("../data/rarity");
 const { MEGA_ART, GMAX_ART, artworkUrl } = require("../utils/formSprite");
@@ -138,6 +138,7 @@ function buildMegaEmbed(data, megaData) {
 
   const label = megaData.isPrimal ? "Primal Reversion" : "Mega Evolution";
   const megaImage = megaData.imageUrl
+    || (megaData.artId ? artworkUrl(megaData.artId) : null)
     || (MEGA_ART[data.id] ? artworkUrl(MEGA_ART[data.id]) : null)
     || getPokemonImage(data.id);
 
@@ -231,40 +232,33 @@ function buildEvolutionEmbed(data) {
 
 function buildButtons(data, activeView) {
   const megaData = canMegaEvolve(data.id);
+  const megaYData = canMegaEvolveY(data.id);
   const gmaxData = canGmax(data.id);
 
-  const row = new ActionRowBuilder();
-
-  row.addComponents(
+  const buttons = [
     new ButtonBuilder()
       .setCustomId(`dex_normal_${data.id}`)
       .setLabel("Normal")
       .setEmoji("📋")
       .setStyle(activeView === "normal" ? ButtonStyle.Primary : ButtonStyle.Secondary)
-      .setDisabled(activeView === "normal")
-  );
-
-  row.addComponents(
+      .setDisabled(activeView === "normal"),
     new ButtonBuilder()
       .setCustomId(`dex_shiny_${data.id}`)
       .setLabel("Shiny")
       .setEmoji("✨")
       .setStyle(activeView === "shiny" ? ButtonStyle.Primary : ButtonStyle.Secondary)
-      .setDisabled(activeView === "shiny")
-  );
-
-  row.addComponents(
+      .setDisabled(activeView === "shiny"),
     new ButtonBuilder()
       .setCustomId(`dex_evolution_${data.id}`)
       .setLabel("Evolution")
       .setEmoji("🔄")
       .setStyle(activeView === "evolution" ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(activeView === "evolution")
-  );
+  ];
 
   if (megaData) {
-    const label = megaData.isPrimal ? "Primal" : "Mega";
-    row.addComponents(
+    const label = megaData.isPrimal ? "Primal" : (megaYData ? "Mega X" : "Mega");
+    buttons.push(
       new ButtonBuilder()
         .setCustomId(`dex_mega_${data.id}`)
         .setLabel(label)
@@ -274,8 +268,19 @@ function buildButtons(data, activeView) {
     );
   }
 
+  if (megaYData) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`dex_megay_${data.id}`)
+        .setLabel("Mega Y")
+        .setEmoji("🔮")
+        .setStyle(activeView === "megay" ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        .setDisabled(activeView === "megay")
+    );
+  }
+
   if (gmaxData) {
-    row.addComponents(
+    buttons.push(
       new ButtonBuilder()
         .setCustomId(`dex_gmax_${data.id}`)
         .setLabel("G-Max")
@@ -285,7 +290,45 @@ function buildButtons(data, activeView) {
     );
   }
 
-  return row;
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 5) {
+    rows.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + 5)));
+  }
+  return rows;
+}
+
+/** Resolves direct form queries like "charizard y", "mega charizard y", "gmax pikachu", "shiny eevee". */
+function parseFormQuery(rawQuery) {
+  const q = rawQuery.replace(/-/g, " ").replace(/\s+/g, " ").trim();
+  const candidates = [];
+
+  // e.g. "mega charizard y", "charizard mega y", "charizard y", "mega y charizard"
+  let m;
+  if ((m = q.match(/^(?:mega\s+)?(.+?)\s+(?:mega\s+)?([xy])$/))) {
+    candidates.push({ name: m[1].trim(), view: m[2] === "y" ? "megay" : "mega" });
+  }
+  if ((m = q.match(/^mega\s+([xy])\s+(.+)$/))) {
+    candidates.push({ name: m[2].trim(), view: m[1] === "y" ? "megay" : "mega" });
+  }
+  if ((m = q.match(/^(?:mega|primal)\s+(.+)$/)) || (m = q.match(/^(.+?)\s+(?:mega|primal)$/))) {
+    candidates.push({ name: m[1].trim(), view: "mega" });
+  }
+  if ((m = q.match(/^(?:gmax|gigantamax)\s+(.+)$/)) || (m = q.match(/^(.+?)\s+(?:gmax|gigantamax)$/))) {
+    candidates.push({ name: m[1].trim(), view: "gmax" });
+  }
+  if ((m = q.match(/^shiny\s+(.+)$/)) || (m = q.match(/^(.+?)\s+shiny$/))) {
+    candidates.push({ name: m[1].trim(), view: "shiny" });
+  }
+
+  for (const cand of candidates) {
+    const found = getPokemonByName(cand.name);
+    if (!found) continue;
+    if (cand.view === "megay" && canMegaEvolveY(found.id)) return { data: found, view: "megay" };
+    if (cand.view === "mega" && canMegaEvolve(found.id)) return { data: found, view: "mega" };
+    if (cand.view === "gmax" && canGmax(found.id)) return { data: found, view: "gmax" };
+    if (cand.view === "shiny") return { data: found, view: "shiny" };
+  }
+  return null;
 }
 
 async function execute(message, args, spawns, prefix) {
@@ -308,15 +351,23 @@ async function execute(message, args, spawns, prefix) {
     return message.channel.send({ embeds: [embed] });
   }
 
-  const query = args.join(" ").toLowerCase();
+  const query = args.join(" ").toLowerCase().trim();
 
   let data = null;
+  let initialView = "normal";
   if (/^\d+$/.test(query)) {
     const idNum = parseInt(query, 10);
     if (idNum <= 2147483647) data = getPokemonById(idNum);
   }
   if (!data) {
     data = getPokemonByName(query);
+  }
+  if (!data) {
+    const formMatch = parseFormQuery(query);
+    if (formMatch) {
+      data = formMatch.data;
+      initialView = formMatch.view;
+    }
   }
   if (!data) {
     const results = searchPokemon(query);
@@ -337,10 +388,28 @@ async function execute(message, args, spawns, prefix) {
   const caught = await pool.query("SELECT 1 FROM pokedex WHERE user_id = $1 AND pokemon_id = $2", [userId, data.id]);
   const hasCaught = caught.rows.length > 0;
 
-  const embed = buildMainEmbed(data, userId, hasCaught);
-  const row = buildButtons(data, "normal");
+  function renderViewEmbed(pData, view) {
+    if (view === "shiny") return buildShinyEmbed(pData, hasCaught);
+    if (view === "mega") {
+      const megaInfo = getMegaData(pData.id);
+      return megaInfo ? buildMegaEmbed(pData, megaInfo) : buildMainEmbed(pData, userId, hasCaught);
+    }
+    if (view === "megay") {
+      const megaYInfo = getMegaYData(pData.id);
+      return megaYInfo ? buildMegaEmbed(pData, megaYInfo) : buildMainEmbed(pData, userId, hasCaught);
+    }
+    if (view === "gmax") {
+      const gmaxInfo = getGmaxData(pData.id);
+      return gmaxInfo ? buildGmaxEmbed(pData, gmaxInfo) : buildMainEmbed(pData, userId, hasCaught);
+    }
+    if (view === "evolution") return buildEvolutionEmbed(pData);
+    return buildMainEmbed(pData, userId, hasCaught);
+  }
 
-  const msg = await message.channel.send({ embeds: [embed], components: [row] });
+  const embed = renderViewEmbed(data, initialView);
+  const rows = buildButtons(data, initialView);
+
+  const msg = await message.channel.send({ embeds: [embed], components: rows });
 
   const collector = msg.createMessageComponentCollector({
     filter: (i) => i.user.id === userId,
@@ -353,46 +422,16 @@ async function execute(message, args, spawns, prefix) {
     const pData = getPokemonById(pokemonId);
     if (!pData) return;
 
-    let newEmbed;
-    switch (view) {
-      case "normal":
-        newEmbed = buildMainEmbed(pData, userId, hasCaught);
-        break;
-      case "shiny":
-        newEmbed = buildShinyEmbed(pData, hasCaught);
-        break;
-      case "mega":
-        const megaInfo = getMegaData(pData.id);
-        if (megaInfo) {
-          newEmbed = buildMegaEmbed(pData, megaInfo);
-        } else {
-          newEmbed = buildMainEmbed(pData, userId, hasCaught);
-        }
-        break;
-      case "gmax":
-        const gmaxInfo = getGmaxData(pData.id);
-        if (gmaxInfo) {
-          newEmbed = buildGmaxEmbed(pData, gmaxInfo);
-        } else {
-          newEmbed = buildMainEmbed(pData, userId, hasCaught);
-        }
-        break;
-      case "evolution":
-        newEmbed = buildEvolutionEmbed(pData);
-        break;
-      default:
-        newEmbed = buildMainEmbed(pData, userId, hasCaught);
-    }
-
-    const newRow = buildButtons(pData, view);
-    await interaction.update({ embeds: [newEmbed], components: [newRow] }).catch(() => {});
+    const newEmbed = renderViewEmbed(pData, view);
+    const newRows = buildButtons(pData, view);
+    await interaction.update({ embeds: [newEmbed], components: newRows }).catch(() => {});
   });
 
   collector.on("end", async () => {
     try {
-      const disabledRow = buildButtons(data, "none");
-      disabledRow.components.forEach(btn => btn.setDisabled(true));
-      await msg.edit({ components: [disabledRow] });
+      const disabledRows = buildButtons(data, "none");
+      disabledRows.forEach(r => r.components.forEach(btn => btn.setDisabled(true)));
+      await msg.edit({ components: disabledRows });
     } catch (e) {}
   });
 }
