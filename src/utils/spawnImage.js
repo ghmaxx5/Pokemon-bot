@@ -4,7 +4,7 @@ const K = require("./canvasKit");
 const { getSprite } = require("./spriteCache");
 const { getPokemonImage } = require("../data/pokemonLoader");
 const { getRarityInfo } = require("../data/rarity");
-const { capitalize, getTypeEmoji } = require("./helpers");
+const { capitalize } = require("./helpers");
 
 /**
  * Wild-spawn cards: the Pokemon standing in a type-appropriate scene.
@@ -52,7 +52,7 @@ async function generateSpawnImage(pokemon, opts = {}) {
   S.drawPlatform(ctx, WIDTH / 2, groundY, 150, accent);
 
   if (sprite) {
-    const { w, h } = fitSprite(sprite, 300, 258);
+    const { w, h } = fitSprite(sprite, 300, 232);
     const x = WIDTH / 2 - w / 2;
     const y = groundY - h + 12;
 
@@ -65,13 +65,13 @@ async function generateSpawnImage(pokemon, opts = {}) {
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
     }
 
-    ctx.drawImage(sprite, x, y, w, h);
+    K.drawSprite(ctx, sprite, x, y, w, h);
 
     if (opts.shiny) drawSparkles(ctx, x, y, w, h, S.makeRng(S.seedFrom("shiny", pokemon.id)));
   } else {
     // No sprite is still a playable spawn — draw a question mark placeholder.
     outlinedText(ctx, "?", WIDTH / 2, groundY - 60, {
-      font: "bold 150px sans-serif", align: "center", color: "rgba(255,255,255,0.35)"
+      font: "bold 150px Arimo, sans-serif", align: "center", color: "rgba(255,255,255,0.35)"
     });
   }
 
@@ -79,29 +79,29 @@ async function generateSpawnImage(pokemon, opts = {}) {
   const title = opts.revealName
     ? capitalize(pokemon.displayName || pokemon.name)
     : "A wild Pokémon appeared!";
-  outlinedText(ctx, title, 26, 46, { font: "bold 29px sans-serif" });
+  outlinedText(ctx, title, 26, 46, { font: "bold 29px Arimo, sans-serif" });
 
   // ── rarity + type chips ──
   let chipX = 26;
   const chipY = 62;
   if (tier) {
-    chipX += drawPill(ctx, chipX, chipY, `${tier.emoji} ${tier.label}`, {
+    chipX += drawPill(ctx, chipX, chipY, tier.label, {
       border: `#${tier.color.toString(16).padStart(6, "0")}`,
       color: "#ffffff"
     }) + 8;
   }
   for (const t of types) {
     const key = String(t).toLowerCase();
-    chipX += drawPill(ctx, chipX, chipY, `${getTypeEmoji(key) || ""} ${capitalize(key)}`.trim(), {
+    chipX += drawPill(ctx, chipX, chipY, capitalize(key), {
       bg: `${TYPE_COLORS[key] || "#555"}cc`,
-      font: "bold 14px sans-serif"
+      font: "bold 14px Arimo, sans-serif"
     }) + 7;
   }
 
   // ── event banner ──
   if (pokemon.isEventPokemon) {
-    drawPill(ctx, 26, HEIGHT - 44, `🎊 ${pokemon.eventName || "Special Event"}`, {
-      bg: "rgba(247,37,133,0.85)", border: "#ffd6ea", height: 30, font: "bold 15px sans-serif"
+    drawPill(ctx, 26, HEIGHT - 44, pokemon.eventName || "Special Event", {
+      bg: "rgba(247,37,133,0.85)", border: "#ffd6ea", height: 30, font: "bold 15px Arimo, sans-serif"
     });
   }
 

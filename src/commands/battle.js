@@ -157,6 +157,7 @@ function fieldSide(poke, dots) {
     currentHp: poke.currentHp,
     maxHp: poke.maxHp,
     displayName: E.battleName(poke),
+    speciesName: speciesName(poke.data, poke.pokemon_id),
     level: poke.level,
     teamDots: dots,
     types: poke.activeTypes || poke.data.types,

@@ -114,6 +114,17 @@ Layout (GBA convention, this is what the user asked for explicitly):
 - `prepareScene` also **prefetches the Mega and Gmax artwork of every team member**
   so the turn a form change happens the new model is already cached.
 
+### Text and sprites on images
+
+- Every canvas font string must be `"… Arimo, sans-serif"`. The font comes from the
+  `@expo-google-fonts/arimo` package and is registered in `canvasKit.js`, because the
+  slim Docker image has no fonts and would draw no text at all.
+- Don't put emoji on a canvas: the font has none. Run user text (nicknames) through
+  `K.plainText`, and give `speciesName` on each battle side as the fallback.
+- `spritePrep.js` measures the visible part of each sprite and removes solid dark
+  backgrounds. Draw with `K.fitSprite` + `K.drawSprite`, not `ctx.drawImage`, or the
+  Pokémon floats above its platform.
+
 ### Mega / Gmax sprites — the trap that was fixed
 
 The old code guessed `img.pokemondb.net/artwork/large/<species>-mega.jpg`. Three

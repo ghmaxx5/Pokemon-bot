@@ -49,6 +49,12 @@ const GMAX_ART = {
   890: 10190, 892: 10226
 };
 
+/** Form artwork to try, best first: a shiny Pokemon stays shiny when it transforms. */
+function formArtUrls(formId, shiny) {
+  const normal = artworkUrl(formId);
+  return shiny ? [`${ARTWORK_BASE}shiny/${formId}.png`, normal] : [normal];
+}
+
 function artworkUrl(formId) {
   return `${ARTWORK_BASE}${formId}.png`;
 }
@@ -75,12 +81,12 @@ function spriteCandidates(poke) {
   if (poke.gmaxed) {
     // An explicit URL in mega.js wins — that's the escape hatch for custom art.
     if (poke.gmaxData?.gmaxImageUrl) urls.push(poke.gmaxData.gmaxImageUrl);
-    if (GMAX_ART[dexId]) urls.push(artworkUrl(GMAX_ART[dexId]));
+    if (GMAX_ART[dexId]) urls.push(...formArtUrls(GMAX_ART[dexId], poke.shiny));
     if (poke.data?.name) urls.push(`https://img.pokemondb.net/artwork/large/${dbSlug(poke.data.name)}-gigantamax.jpg`);
   } else if (poke.megaEvolved) {
     if (poke.megaData?.imageUrl) urls.push(poke.megaData.imageUrl);
-    if (poke.megaData?.artId) urls.push(artworkUrl(poke.megaData.artId));
-    if (MEGA_ART[dexId]) urls.push(artworkUrl(MEGA_ART[dexId]));
+    if (poke.megaData?.artId) urls.push(...formArtUrls(poke.megaData.artId, poke.shiny));
+    if (MEGA_ART[dexId]) urls.push(...formArtUrls(MEGA_ART[dexId], poke.shiny));
     // Derive the slug from the FORM name ("Mega Charizard X" -> charizard-mega-x)
     // rather than the species name, which is what the old code got wrong.
     if (poke.megaData?.name) {

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { loadImage } = require("@napi-rs/canvas");
+const { prepareSprite } = require("./spritePrep");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
@@ -79,7 +80,7 @@ async function getSprite(url) {
   const promise = (async () => {
     try {
       const localBuf = resolveLocalRepoAsset(url);
-      const img = await loadImage(localBuf || url);
+      const img = prepareSprite(await loadImage(localBuf || url));
       touchLru(url, img);
       return img;
     } catch (err) {

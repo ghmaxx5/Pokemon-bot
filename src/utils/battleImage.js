@@ -96,17 +96,17 @@ function drawHpBox(ctx, x, y, side) {
   ctx.stroke();
 
   // row 1 — name and level
-  ctx.font = "13px sans-serif";
+  ctx.font = "13px Arimo, sans-serif";
   const levelText = `Lv. ${side.level ?? "?"}`;
   const levelW = ctx.measureText(levelText).width;
 
-  ctx.font = "bold 17px sans-serif";
+  ctx.font = "bold 17px Arimo, sans-serif";
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
   ctx.fillStyle = fainted ? "#8d8da8" : "#ffffff";
-  ctx.fillText(K.ellipsize(ctx, side.displayName || "?", BOX_W - 26 - levelW - 10), x + 13, y + 24);
+  ctx.fillText(K.ellipsize(ctx, K.plainText(side.displayName) || side.speciesName || "?", BOX_W - 26 - levelW - 10), x + 13, y + 24);
 
-  ctx.font = "13px sans-serif";
+  ctx.font = "13px Arimo, sans-serif";
   ctx.textAlign = "right";
   ctx.fillStyle = "#aab0d0";
   ctx.fillText(levelText, x + BOX_W - 13, y + 24);
@@ -119,7 +119,7 @@ function drawHpBox(ctx, x, y, side) {
   const barH = 11;
 
   ctx.textAlign = "left";
-  ctx.font = "bold 11px sans-serif";
+  ctx.font = "bold 11px Arimo, sans-serif";
   ctx.fillStyle = "#aab0d0";
   ctx.fillText("HP", x + 13, y + 45);
 
@@ -133,7 +133,7 @@ function drawHpBox(ctx, x, y, side) {
     ctx.fill();
   }
 
-  ctx.font = "12px sans-serif";
+  ctx.font = "12px Arimo, sans-serif";
   ctx.textAlign = "right";
   ctx.fillStyle = "#ccd0e6";
   ctx.fillText(`${current}/${max}`, x + BOX_W - 13, y + 46);
@@ -184,7 +184,7 @@ function drawConditions(ctx, x, y, maxWidth, side) {
 
   if (!chips.length) return;
 
-  const font = "bold 11px sans-serif";
+  const font = "bold 11px Arimo, sans-serif";
   let cx = x;
   let drawn = 0;
 
@@ -216,7 +216,7 @@ function drawTypeChips(ctx, x, y, types) {
   for (const t of types || []) {
     const key = String(t).toLowerCase();
     cx += K.drawPill(ctx, cx, y, key.toUpperCase(), {
-      font: "bold 11px sans-serif", padX: 8, height: 20, radius: 6,
+      font: "bold 11px Arimo, sans-serif", padX: 8, height: 20, radius: 6,
       bg: `${K.TYPE_COLORS[key] || "#555"}dd`, border: "rgba(0,0,0,0.35)", borderWidth: 1
     }) + 5;
   }
@@ -244,7 +244,7 @@ function drawCombatant(ctx, slot, sprite, side, rng) {
 
   if (!sprite) {
     K.outlinedText(ctx, "?", slot.cx, slot.cy - 30, {
-      font: `bold ${Math.round(slot.maxH * 0.62)}px sans-serif`,
+      font: `bold ${Math.round(slot.maxH * 0.62)}px Arimo, sans-serif`,
       align: "center", color: "rgba(255,255,255,0.32)"
     });
     return;
@@ -281,9 +281,9 @@ function drawCombatant(ctx, slot, sprite, side, rng) {
   if (slot.mirror) {
     ctx.translate(x + w, y);
     ctx.scale(-1, 1);
-    ctx.drawImage(sprite, 0, 0, w, h);
+    K.drawSprite(ctx, sprite, 0, 0, w, h);
   } else {
-    ctx.drawImage(sprite, x, y, w, h);
+    K.drawSprite(ctx, sprite, x, y, w, h);
   }
   ctx.restore();
 
@@ -293,7 +293,7 @@ function drawCombatant(ctx, slot, sprite, side, rng) {
 
   if (fainted) {
     K.outlinedText(ctx, "FAINTED", slot.cx, slot.cy - 6, {
-      font: "bold 20px sans-serif", align: "center", color: "#ff8f8f", outlineWidth: 4
+      font: "bold 20px Arimo, sans-serif", align: "center", color: "#ff8f8f", outlineWidth: 4
     });
   }
 }
@@ -383,9 +383,9 @@ async function generateBattleImage(p1, p2, p1ImageUrl, p2ImageUrl, opts = {}) {
   const foeAura = auraFor(foeSide);
   if (foeAura && (p2.currentHp ?? 0) > 0) {
     const text = `${foeAura.label}${p2.gmaxTurns ? ` ${p2.gmaxTurns}` : ""}`;
-    const w = K.pillWidth(ctx, text, { font: "bold 13px sans-serif", padX: 10 });
+    const w = K.pillWidth(ctx, text, { font: "bold 13px Arimo, sans-serif", padX: 10 });
     K.drawPill(ctx, WIDTH - MARGIN - w, MARGIN, text, {
-      font: "bold 13px sans-serif", padX: 10, height: 24,
+      font: "bold 13px Arimo, sans-serif", padX: 10, height: 24,
       bg: "rgba(12,14,26,0.8)", border: foeAura.pill, color: foeAura.pill
     });
   }
@@ -394,7 +394,7 @@ async function generateBattleImage(p1, p2, p1ImageUrl, p2ImageUrl, opts = {}) {
   if (youAura && (p1.currentHp ?? 0) > 0) {
     const text = `${youAura.label}${p1.gmaxTurns ? ` ${p1.gmaxTurns}` : ""}`;
     K.drawPill(ctx, MARGIN, HEIGHT - MARGIN - 24, text, {
-      font: "bold 13px sans-serif", padX: 10, height: 24,
+      font: "bold 13px Arimo, sans-serif", padX: 10, height: 24,
       bg: "rgba(12,14,26,0.8)", border: youAura.pill, color: youAura.pill
     });
   }
@@ -402,9 +402,9 @@ async function generateBattleImage(p1, p2, p1ImageUrl, p2ImageUrl, opts = {}) {
   // Turn counter, centred at the top.
   if (opts.turn) {
     const text = `TURN ${opts.turn}`;
-    const w = K.pillWidth(ctx, text, { font: "bold 13px sans-serif", padX: 12 });
+    const w = K.pillWidth(ctx, text, { font: "bold 13px Arimo, sans-serif", padX: 12 });
     K.drawPill(ctx, WIDTH / 2 - w / 2, 14, text, {
-      font: "bold 13px sans-serif", padX: 12, height: 24,
+      font: "bold 13px Arimo, sans-serif", padX: 12, height: 24,
       bg: "rgba(12,14,26,0.74)", border: "rgba(255,255,255,0.25)", color: "#e8ebff"
     });
   }

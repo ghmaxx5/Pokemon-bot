@@ -11,6 +11,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@expo-google-fonts/arimo": "^0.4.3",
     "@napi-rs/canvas": "^0.1.94",
     "@types/node": "^22.13.11",
     "discord.js": "^14.25.1",
