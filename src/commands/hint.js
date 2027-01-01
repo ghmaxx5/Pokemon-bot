@@ -32,7 +32,7 @@ async function execute(message, args, spawns) {
     } else if (i === 0 || i === name.length - 1 || rng() < 0.35) {
       hint.push(name[i]);
     } else {
-      hint.push("\\_");
+      hint.push("_"); // no escaping: the hint is sent as inline code
     }
   }
 

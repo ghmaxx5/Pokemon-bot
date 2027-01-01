@@ -1,3 +1,9 @@
+// Local runs keep their settings in .env; hosts set real environment variables,
+// which always win. Must run before anything reads process.env.
+if (typeof process.loadEnvFile === "function" && require("fs").existsSync(".env")) {
+  process.loadEnvFile(".env");
+}
+
 const dns = require("dns");
 try {
   dns.setDefaultResultOrder("ipv4first");
@@ -51,6 +57,7 @@ const {
   Collection,
   EmbedBuilder,
   AttachmentBuilder,
+  ActivityType,
 } = discordJS;
 const fs = require("fs");
 const path = require("path");
@@ -166,6 +173,14 @@ for (const file of commandFiles) {
 for (const name of commands.keys()) aliases.delete(name);
 
 console.log(`Loaded ${commands.size} commands`);
+
+client.once("clientReady", () => {
+  console.log(`Bot is online as ${client.user.tag}`);
+  client.user.setPresence({
+    activities: [{ name: `${DEFAULT_PREFIX}help | Catch Pokemon!`, type: ActivityType.Watching }],
+    status: "online"
+  });
+});
 
 // Admin wild spawn — registers Pokemon in spawns map so anyone can c!catch it
 client.on("adminWildSpawn", (channelId, pokemonId) => {
@@ -366,6 +381,17 @@ process.on("uncaughtException", (error) => {
   console.error("Uncaught Exception:", error);
 });
 
+// Creates missing tables, columns and indexes. Everything in it is idempotent, so
+// it is safe on every boot and safe to repeat if the database was not up yet.
+async function prepareDatabase() {
+  try {
+    await initDatabase();
+  } catch (error) {
+    console.error("Database initialization failed, retrying in 30 seconds:", error.message);
+    setTimeout(prepareDatabase, 30000);
+  }
+}
+
 async function startBot() {
   try {
     if (!process.env.TOKEN) {
@@ -380,4 +406,5 @@ async function startBot() {
   }
 }
 
-startBot();
+loadPokemonData();
+prepareDatabase().then(startBot);

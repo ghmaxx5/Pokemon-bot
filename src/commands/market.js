@@ -43,12 +43,14 @@ function allSpecies() {
 
 /** Resolves a free-text species query to pokemon_ids so filtering happens in SQL. */
 function speciesIdsMatching(term) {
-  const needle = term.toLowerCase().trim();
+  // Species are stored as "mr-mime" but people type "mr mime"; match either.
+  const loose = (s) => String(s || "").toLowerCase().replace(/-/g, " ").trim();
+  const needle = loose(term);
   if (!needle) return null;
   const ids = [];
   for (const p of allSpecies()) {
-    const name = String(p.name || "").toLowerCase();
-    const display = String(p.displayName || "").toLowerCase();
+    const name = loose(p.name);
+    const display = loose(p.displayName);
     if (name.includes(needle) || display.includes(needle)) ids.push(p.id);
   }
   return ids;

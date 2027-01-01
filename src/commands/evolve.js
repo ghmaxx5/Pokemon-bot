@@ -57,18 +57,29 @@ async function loadInventory(userId) {
  * Performs the evolution atomically: the stone is consumed and the species
  * changes in one transaction, so a failure can't eat the item for nothing.
  */
-async function commitEvolution(userId, pokemonDbId, target, item) {
+async function commitEvolution(userId, pokemonDbId, fromSpeciesId, target, item) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
     const owned = await client.query(
-      "SELECT id FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      "SELECT pokemon_id FROM pokemon WHERE id = $1 AND user_id = $2 FOR UPDATE",
       [pokemonDbId, userId]
     );
     if (owned.rows.length === 0) {
       await client.query("ROLLBACK");
       return { ok: false, reason: "gone" };
+    }
+    // Two open prompts (or a level-up meanwhile) could otherwise evolve it twice,
+    // e.g. an Eevee into Vaporeon and then that Vaporeon into Jolteon.
+    if (owned.rows[0].pokemon_id !== fromSpeciesId) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "changed" };
+    }
+    const listed = await client.query("SELECT 1 FROM market_listings WHERE pokemon_db_id = $1", [pokemonDbId]);
+    if (listed.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "listed" };
     }
 
     if (item) {
@@ -264,7 +275,7 @@ async function doEvolve(message, userId, pokemonDbId, p, data, option, prefix) {
   }
   let outcome;
   try {
-    outcome = await commitEvolution(userId, pokemonDbId, option.target, option.item);
+    outcome = await commitEvolution(userId, pokemonDbId, p.pokemon_id, option.target, option.item);
   } catch (err) {
     console.error("Evolution failed:", err);
     return message.channel.send("Something went wrong while evolving — nothing was changed.");
@@ -273,6 +284,12 @@ async function doEvolve(message, userId, pokemonDbId, p, data, option, prefix) {
   if (!outcome.ok) {
     if (outcome.reason === "no-item") {
       return message.channel.send(`You no longer have a ${itemEmoji(option.item)} **${prettyItem(option.item)}**. Buy one in \`${prefix}shop evolution\`.`);
+    }
+    if (outcome.reason === "changed") {
+      return message.channel.send(`That Pokémon has already evolved! Run \`${prefix}evolve\` again to see its options.`);
+    }
+    if (outcome.reason === "listed") {
+      return message.channel.send("You can't evolve a Pokémon that is listed on the market. Remove it from there first.");
     }
     return message.channel.send("That Pokémon is no longer in your collection.");
   }

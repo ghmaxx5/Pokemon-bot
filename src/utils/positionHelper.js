@@ -1,15 +1,14 @@
 const { pool } = require("../database");
 
 async function getPokemonIdByPosition(userId, position) {
-  const pos = parseInt(position);
-  if (isNaN(pos) || pos < 1) return null;
+  const pos = parseInt(position, 10);
+  if (!Number.isSafeInteger(pos) || pos < 1) return null;
 
   const result = await pool.query(
-    "SELECT id FROM pokemon WHERE user_id = $1 ORDER BY id ASC",
-    [userId]
+    "SELECT id FROM pokemon WHERE user_id = $1 ORDER BY id ASC LIMIT 1 OFFSET $2",
+    [userId, pos - 1]
   );
-  if (pos > result.rows.length) return null;
-  return result.rows[pos - 1].id;
+  return result.rows[0]?.id ?? null;
 }
 
 module.exports = { getPokemonIdByPosition };

@@ -7,6 +7,9 @@ const pool = new Pool({
     : false
 });
 
+// Without a listener, a dropped idle connection is thrown as an uncaught error.
+pool.on("error", (err) => console.error("Idle database connection failed:", err.message));
+
 async function initDatabase() {
   const client = await pool.connect();
   try {
@@ -148,14 +151,26 @@ async function initDatabase() {
       CREATE INDEX IF NOT EXISTS idx_market_listings_price ON market_listings(price);
       CREATE INDEX IF NOT EXISTS idx_market_listings_seller ON market_listings(seller_id);
       CREATE INDEX IF NOT EXISTS idx_market_listings_pokemon ON market_listings(pokemon_db_id);
-      -- One Pokemon, one listing. Two concurrent listing calls could otherwise
-      -- both insert, leaving a Pokemon on sale twice.
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_market_listings_pokemon_unique ON market_listings(pokemon_db_id);
       CREATE INDEX IF NOT EXISTS idx_market_listings_listed_at ON market_listings(listed_at DESC);
       CREATE INDEX IF NOT EXISTS idx_inventory_user ON user_inventory(user_id);
       CREATE INDEX IF NOT EXISTS idx_boosts_user_type ON user_boosts(user_id, boost_type);
       CREATE INDEX IF NOT EXISTS idx_trade_pokemon_trade ON trade_pokemon(trade_id);
     `);
+
+    // One Pokemon, one listing. Two concurrent listing calls could otherwise
+    // both insert, leaving a Pokemon on sale twice. Kept out of the batch above
+    // because it fails if old duplicates exist, and that batch is all-or-nothing.
+    try {
+      await client.query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_market_listings_pokemon_unique ON market_listings(pokemon_db_id)"
+      );
+    } catch (err) {
+      console.error(
+        "Could not enforce one market listing per Pokemon — remove duplicate pokemon_db_id rows from market_listings, then restart:",
+        err.message
+      );
+    }
+
     console.log("Database initialized successfully");
   } finally {
     client.release();

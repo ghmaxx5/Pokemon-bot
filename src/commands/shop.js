@@ -26,7 +26,22 @@ function findShopItem(rawTokens) {
   }) || null;
 }
 
-async function execute(message, args, spawns, prefix) {
+const SUBCOMMANDS = new Set(["buy", "sell", "use", "hold", "unhold", "inventory", "inv", "bag"]);
+
+/**
+ * "buy" is an alias of this command, so `c!buy rare candy` arrives here as just
+ * ["rare", "candy"] and used to open the shop page without buying anything.
+ */
+function normalizeArgs(message, args, prefix) {
+  const invokedAs = message.content.slice(prefix.length).trim().split(/\s+/)[0].toLowerCase();
+  if (invokedAs !== "buy" || !args.length) return args;
+  const first = args[0].toLowerCase();
+  if (SUBCOMMANDS.has(first) || (args.length === 1 && SHOP_CATEGORIES[first])) return args;
+  return ["buy", ...args];
+}
+
+async function execute(message, rawArgs, spawns, prefix) {
+  const args = normalizeArgs(message, rawArgs, prefix);
   const userId = message.author.id;
 
   const user = await pool.query("SELECT * FROM users WHERE user_id = $1 AND started = TRUE", [userId]);
@@ -221,7 +236,7 @@ async function execute(message, args, spawns, prefix) {
     }
 
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot modify held items on this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot modify held items on this Pokemon — it's ${lock.label}.`);
 
     const client = await pool.connect();
     try {
@@ -279,7 +294,7 @@ async function execute(message, args, spawns, prefix) {
     if (!pokemonDbId) return message.reply("That Pokemon was not found in your collection.");
 
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot modify held items on this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot modify held items on this Pokemon — it's ${lock.label}.`);
 
     const client = await pool.connect();
     try {
@@ -362,7 +377,7 @@ async function handleUseItem(message, userId, item, pokemonDbId, nameTokens, use
   if (item.id === "rare_candy") {
     if (!pokemonDbId) return message.reply("Select a Pokemon first or specify a position!");
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot use items on this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot use items on this Pokemon — it's ${lock.label}.`);
 
     const client = await pool.connect();
     let lvState = null;
@@ -401,7 +416,7 @@ async function handleUseItem(message, userId, item, pokemonDbId, nameTokens, use
   if (item.id === "iv_stone") {
     if (!pokemonDbId) return message.reply("Select a Pokemon first or specify a position!");
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot use items on this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot use items on this Pokemon — it's ${lock.label}.`);
 
     const client = await pool.connect();
     try {
@@ -442,7 +457,7 @@ async function handleUseItem(message, userId, item, pokemonDbId, nameTokens, use
   if (item.id === "nature_mint") {
     if (!pokemonDbId) return message.reply("Select a Pokemon first or specify a position!");
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot use items on this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot use items on this Pokemon — it's ${lock.label}.`);
 
     const targetTokens = nameTokens.filter(a => {
       const lower = a.toLowerCase().replace(/_/g, " ");
@@ -504,7 +519,7 @@ async function handleUseItem(message, userId, item, pokemonDbId, nameTokens, use
   if (item.isEvolutionItem) {
     if (!pokemonDbId) return message.reply("Select a Pokemon first or specify a position!");
     const lock = await getPokemonLock(pokemonDbId);
-    if (lock) return message.reply(`You cannot evolve this Pokemon — ${lock.reason}`);
+    if (lock) return message.reply(`You cannot evolve this Pokemon — it's ${lock.label}.`);
 
     const client = await pool.connect();
     try {

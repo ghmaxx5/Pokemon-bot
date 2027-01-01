@@ -29,6 +29,8 @@ const STRUGGLE = {
   category: "physical", pp: 1, neverMiss: true, effect: { recoil: 0.25 }
 };
 
+const PROTECT_PRIORITY = 4;
+
 // ── Setup ─────────────────────────────────────────────────────────────
 
 /** Turns a `pokemon` DB row + species data into a battle-ready combatant. */
@@ -209,17 +211,27 @@ function applyGmax(poke) {
   return poke.gmaxData.name;
 }
 
+/** Returns a Gigantamaxed Pokemon to its normal body, keeping its HP fraction. */
+function endGmax(poke) {
+  poke.gmaxed = false;
+  poke.gmaxTurns = 0;
+  poke.activeTypes = [...poke.data.types];
+  poke._gmaxMoveState = null;
+  const ratio = poke.maxHp > 0 ? poke.currentHp / poke.maxHp : 1;
+  poke.maxHp = poke.baseMaxHp;
+  // Rounding down must not knock out a survivor, but a Pokemon that has already
+  // fainted has to stay at 0 — flooring that at 1 brought it back to life.
+  if (poke.currentHp > 0) {
+    poke.currentHp = Math.max(1, Math.min(poke.maxHp, Math.floor(ratio * poke.baseMaxHp)));
+  }
+}
+
 /** Counts down an active Gigantamax; returns a log line when it wears off. */
 function tickGmax(poke) {
   if (!poke.gmaxed) return null;
   poke.gmaxTurns--;
   if (poke.gmaxTurns > 0) return null;
-  poke.gmaxed = false;
-  poke.activeTypes = [...poke.data.types];
-  poke._gmaxMoveState = null;
-  const ratio = poke.maxHp > 0 ? poke.currentHp / poke.maxHp : 1;
-  poke.maxHp = poke.baseMaxHp;
-  poke.currentHp = Math.max(1, Math.min(poke.maxHp, Math.floor(ratio * poke.baseMaxHp)));
+  endGmax(poke);
   return `💍 **${battleName(poke)}**'s Gigantamax wore off!`;
 }
 
@@ -336,10 +348,20 @@ function effectivenessText(eff) {
 
 // ── Turn flow ─────────────────────────────────────────────────────────
 
+/**
+ * The bracket a move resolves in. Protect moves carry no `priority` in the move
+ * data, but blocking only means something if it happens before the hit.
+ */
+function movePriority(move) {
+  if (!move) return 0;
+  if (move.isProtect || move.effect?.isProtect) return PROTECT_PRIORITY;
+  return move.priority || 0;
+}
+
 /** Move order: priority bracket first, then Speed, then a coin flip on a tie. */
 function firstActorIsA(aPoke, aMove, bPoke, bMove) {
-  const aPrio = aMove?.priority || 0;
-  const bPrio = bMove?.priority || 0;
+  const aPrio = movePriority(aMove);
+  const bPrio = movePriority(bMove);
   if (aPrio !== bPrio) return aPrio > bPrio;
   const aSpd = getSpeed(aPoke);
   const bSpd = getSpeed(bPoke);
@@ -357,6 +379,8 @@ function resetTurnFlags(poke) {
 /** Wipes volatile state when a Pokemon leaves the field. */
 function onSwitchOut(poke) {
   if (!poke) return;
+  // The timer only ticks on the field, so a benched Gigantamax used to last forever.
+  if (poke.gmaxed) endGmax(poke);
   poke.stages = { atk: 0, def: 0, spatk: 0, spdef: 0, spd: 0, accuracy: 0, evasion: 0 };
   poke.confusedTurns = 0;
   poke.protecting = false;
@@ -437,7 +461,13 @@ function performMove(attacker, defender, move, log) {
 
   // ── PP ──
   let actual = move;
-  if ((move.pp ?? 1) <= 0) {
+  // PP is spent on the charge turn; a two-turn move costs 1, not 2. Checking it
+  // again on release locked a Pokemon forever when the charge used its last PP.
+  const releasing = !!move.effect?.charge && !!attacker.chargedMove &&
+    (attacker.chargedMove === move || attacker.chargedMove.name === move.name);
+  if (releasing) {
+    attacker.chargedMove = null;
+  } else if ((move.pp ?? 1) <= 0) {
     if (isOutOfPP(attacker)) {
       actual = { ...STRUGGLE };
       log.push(`**${name}** has no moves left and used **Struggle**!`);
@@ -450,21 +480,14 @@ function performMove(attacker, defender, move, log) {
   }
 
   // ── Two-turn charge moves ──
-  if (actual.effect?.charge) {
-    const alreadyCharging = attacker.chargedMove &&
-      (attacker.chargedMove === actual || attacker.chargedMove.name === actual.name);
-    if (!alreadyCharging) {
-      // Hold the move object itself, not its name: a Pokemon that Gigantamaxes
-      // mid-charge swaps its whole move list, and a name lookup would come back
-      // empty and silently swallow the charged move.
-      attacker.chargedMove = actual;
-      log.push(`✨ **${name}** is gathering power for **${actual.name}**!`);
-      result.acted = true;
-      return result;
-    }
-    attacker.chargedMove = null;
-    // PP was already spent on the charge turn; a two-turn move costs 1, not 2.
-    if (move.pp !== undefined) move.pp = Math.min(move.maxPp ?? move.pp + 1, move.pp + 1);
+  if (actual.effect?.charge && !releasing) {
+    // Hold the move object itself, not its name: a Pokemon that Gigantamaxes
+    // mid-charge swaps its whole move list, and a name lookup would come back
+    // empty and silently swallow the charged move.
+    attacker.chargedMove = actual;
+    log.push(`✨ **${name}** is gathering power for **${actual.name}**!`);
+    result.acted = true;
+    return result;
   }
 
   // ── Confusion ──
@@ -568,7 +591,10 @@ function performMove(attacker, defender, move, log) {
     return result;
   }
 
-  defender.currentHp = Math.max(0, defender.currentHp - damage);
+  // Recoil and drain follow the HP actually taken, not the overkill — a big hit
+  // on a nearly fainted target used to knock out its own user.
+  const hpTaken = Math.min(defender.currentHp, damage);
+  defender.currentHp -= hpTaken;
   result.damage = damage;
   result.defenderFainted = defender.currentHp <= 0;
 
@@ -582,10 +608,10 @@ function performMove(attacker, defender, move, log) {
 
   // ── Secondary effects ──
   const eff = actual.effect || {};
-  if (eff.drain) healPoke(attacker, Math.floor(damage * eff.drain), log, "by draining energy");
+  if (eff.drain) healPoke(attacker, Math.floor(hpTaken * eff.drain), log, "by draining energy");
 
   if (eff.recoil) {
-    const recoil = Math.max(1, Math.floor(damage * eff.recoil));
+    const recoil = Math.max(1, Math.floor(hpTaken * eff.recoil));
     attacker.currentHp = Math.max(0, attacker.currentHp - recoil);
     log.push(`   └─ 💢 **${name}** took **${recoil}** recoil damage!`);
     result.attackerFainted = attacker.currentHp <= 0;
@@ -644,6 +670,6 @@ module.exports = {
   applyMega, applyGmax, tickGmax, applyZPower,
   applyStatus, applyBoost, healPoke, statusImmune,
   computeDamage, effectivenessText, critChance,
-  firstActorIsA, resetTurnFlags, onSwitchOut, forcedMove, isOutOfPP,
+  movePriority, firstActorIsA, resetTurnFlags, onSwitchOut, forcedMove, isOutOfPP,
   performMove, endOfTurnResiduals
 };

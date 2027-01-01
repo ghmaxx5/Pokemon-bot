@@ -33,6 +33,9 @@ const ASSUMED_IV = 15;
 const SWITCH_COST = 0.22;
 // A switch sacrifices one full turn of tempo in race calculations.
 const SWITCH_TEMPO = 1.0;
+// How many turns better a switch has to be before it is worth making. Chosen by
+// simulating AI-vs-greedy battles: lower values switch more and win less.
+const SWITCH_MARGIN = 1.5;
 // Below this HP fraction the AI starts looking for an exit.
 const DANGER_HP = 0.35;
 
@@ -251,8 +254,8 @@ function threatFrom(ai, foe, self) {
 
 /** True when `self` gets the first action against `foe` with these moves. */
 function movesFirst(self, selfMove, foe, foeMove) {
-  const selfPrio = selfMove?.priority || 0;
-  const foePrio = foeMove?.priority || 0;
+  const selfPrio = E.movePriority(selfMove);
+  const foePrio = E.movePriority(foeMove);
   if (selfPrio !== foePrio) return selfPrio > foePrio;
   return E.getSpeed(self) >= E.getSpeed(foe);
 }
@@ -389,9 +392,9 @@ function scoreMove(ai, self, foe, move, ctx) {
   // Charge moves give up a turn; only worth it if the AI can afford one.
   if (effect.charge && ctx.threat.turnsToKO <= 2) score *= 0.35;
   // Recoil is real damage to itself.
-  if (effect.recoil) score -= damage * effect.recoil * 1.2;
+  if (effect.recoil) score -= Math.min(damage, foe.currentHp) * effect.recoil * 1.2;
   // Draining moves pay part of it back, but only up to what is missing.
-  if (effect.drain) score += Math.min(damage * effect.drain, self.maxHp - self.currentHp) * 0.8;
+  if (effect.drain) score += Math.min(Math.min(damage, foe.currentHp) * effect.drain, self.maxHp - self.currentHp) * 0.8;
   // Recharge turns are a full free turn for the opponent.
   if (effect.recharge && !kills) score *= 0.6;
   // Don't burn the last PP of a coverage move on something it doesn't need.
@@ -560,14 +563,16 @@ function decide(battle, self, foe) {
     && !bestKO;
 
   if (switchAllowed) {
-    const stayScore = best.damage - threat.damage;
+    // Same unit as scoreSwitch: turns. This used to be a raw HP difference, so the
+    // comparison was meaningless and the AI pivoted into losing matchups.
+    const stayScore = matchupMargin(ai, self, foeBelief);
     let bestSwitch = { poke: null, score: -Infinity };
     for (const candidate of bench) {
       const score = scoreSwitch(ai, battle, candidate, foeBelief, ctx);
       if (score > bestSwitch.score) bestSwitch = { poke: candidate, score };
     }
     // Only pivot on a clear improvement — a marginal one is worse than the free turn.
-    if (bestSwitch.poke && bestSwitch.score > stayScore + self.maxHp * 0.1) {
+    if (bestSwitch.poke && bestSwitch.score > stayScore + SWITCH_MARGIN) {
       switchTo = bestSwitch.poke;
     }
   }

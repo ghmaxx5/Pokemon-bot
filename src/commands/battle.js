@@ -74,9 +74,18 @@ function trackCollector(battle, collector) {
   return collector;
 }
 
-function cleanupBattle(channelId) {
-  const battle = activeBattles.get(channelId);
-  if (!battle) return;
+/**
+ * True while this exact battle is the one running in its channel. Checking only
+ * that *some* battle is there let an ended battle keep going once a new one had
+ * started in the same channel.
+ */
+function isLive(battle) {
+  return activeBattles.get(battle.channelId) === battle;
+}
+
+function cleanupBattle(battle) {
+  if (!battle || !isLive(battle)) return;
+  const { channelId } = battle;
   activeBattles.delete(channelId);
   if (battle._collectors) {
     for (const c of [...battle._collectors]) {
@@ -99,8 +108,10 @@ function busyChannel(userId) {
 /** A thrown error used to brick the channel forever — now it just ends the battle. */
 async function abortBattle(battle, err, reason) {
   if (err) console.error("Battle aborted:", err);
-  const channel = battle?.channel;
-  cleanupBattle(battle?.channelId);
+  // Already finished or forfeited: nothing left to cancel or announce.
+  if (!isLive(battle)) return;
+  const channel = battle.channel;
+  cleanupBattle(battle);
   if (!channel) return;
   await channel.send({
     embeds: [new EmbedBuilder()
@@ -411,6 +422,10 @@ async function execute(message, args, spawns, prefix) {
   ]);
   if (p1Pokemon.rows.length < 1) return message.reply("You need at least 1 Pokémon to battle!");
   if (p2Pokemon.rows.length < 1) return message.reply("Your opponent needs at least 1 Pokémon to battle!");
+  // Someone may have started a battle while those queries ran.
+  if (activeBattles.has(channelId) || busyChannel(userId) || busyChannel(mentioned.id)) {
+    return message.reply("Another battle just started — try again once it's over!");
+  }
 
   const battle = {
     challenger: userId,
@@ -454,7 +469,7 @@ async function execute(message, args, spawns, prefix) {
 
   collector.on("collect", async (interaction) => {
     if (interaction.customId === "battle_decline") {
-      cleanupBattle(channelId);
+      cleanupBattle(battle);
       return interaction.update({
         embeds: [new EmbedBuilder().setTitle("❌ Challenge Declined").setColor(0x95a5a6)],
         components: []
@@ -486,9 +501,9 @@ async function execute(message, args, spawns, prefix) {
   });
 
   collector.on("end", (collected, reason) => {
-    if (reason === "aborted" || !activeBattles.has(channelId)) return;
+    if (reason === "aborted" || !isLive(battle)) return;
     if (collected.size === 0) {
-      cleanupBattle(channelId);
+      cleanupBattle(battle);
       challengeMsg.edit({
         embeds: [new EmbedBuilder().setTitle("⏰ Challenge Expired").setColor(0x95a5a6)],
         components: []
@@ -506,8 +521,15 @@ async function handleForfeit(message, userId, channelId) {
   if (!isChallenger && !isOpponent) return message.reply("You're not part of the battle in this channel!");
 
   if (battle.status !== "active") {
-    cleanupBattle(channelId);
+    cleanupBattle(battle);
     return message.reply("Battle cancelled.");
+  }
+
+  // The last Pokemon has already fainted and the result is about to be posted.
+  // Accepting a forfeit here would let the loser swap the winner's full reward
+  // for a smaller one, or for nothing.
+  if ([battle.p1Team, battle.p2Team].some(team => team.length && team.every(p => p.currentHp <= 0))) {
+    return message.reply("This battle is already decided — the result is on its way!");
   }
 
   battle.forfeitedBy = userId;
@@ -588,7 +610,7 @@ async function collectTeamSelection(message, battle, playerId, pokemonRows, sele
 
     collector.on("end", (_c, reason) => {
       if (settled) return;
-      if (reason === "aborted" || !activeBattles.has(battle.channelId)) {
+      if (reason === "aborted" || !isLive(battle)) {
         selectMsg.edit({ components: [] }).catch(() => {});
         return resolve();
       }
@@ -624,7 +646,7 @@ async function loadTeam(userId, ids) {
 }
 
 async function startBattle(message, battle) {
-  if (!activeBattles.has(battle.channelId)) return;
+  if (!isLive(battle)) return;
   if (battle.status === "active") return;
   battle.status = "active";
 
@@ -632,6 +654,9 @@ async function startBattle(message, battle) {
   battle.p2Team = battle.isAI
     ? battle.aiTeamData.map(a => E.prepareBattlePokemon(a.row, a.data))
     : await loadTeam(battle.opponent, battle.p2Selection);
+
+  // Forfeited while the teams were loading.
+  if (!isLive(battle)) return;
 
   if (battle.p1Team.length === 0 || battle.p2Team.length === 0) {
     return abortBattle(battle, null, "Battle cancelled — couldn't load the selected Pokémon.");
@@ -714,6 +739,10 @@ async function startAIBattle(message, userId, channelId) {
     if (ai) aiTeamData.push(ai);
   }
   if (aiTeamData.length === 0) return message.reply("Failed to generate an AI opponent — try again!");
+  // Someone may have started a battle while those queries ran.
+  if (activeBattles.has(channelId) || busyChannel(userId)) {
+    return message.reply("Another battle just started — try again once it's over!");
+  }
 
   const battle = {
     challenger: userId,
@@ -808,7 +837,7 @@ function pickAIMove(battle, attacker, defender) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function beginTurn(battle, actionLog) {
-  if (!activeBattles.has(battle.channelId)) return;
+  if (!isLive(battle)) return;
   battle.lastActivity = Date.now();
   battle.turnNumber = (battle.turnNumber || 0) + 1;
 
@@ -816,6 +845,7 @@ async function beginTurn(battle, actionLog) {
     if (actionLog) {
       await sendField(battle, actionLog);
       await sleep(1200);
+      if (!isLive(battle)) return;
     }
 
     if (battle.turnNumber > MAX_TURNS) {
@@ -936,7 +966,7 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
   collector.on("collect", async (interaction) => {
     const id = interaction.customId;
     try {
-      if (!activeBattles.has(battle.channelId)) {
+      if (!isLive(battle)) {
         return interaction.reply({ content: "This battle has already ended.", ephemeral: true }).catch(() => {});
       }
       if (getChoice()) {
@@ -1031,7 +1061,7 @@ function attachChoiceCollector(battle, state, side, msg, tryResolve) {
   });
 
   collector.on("end", async (_c, reason) => {
-    if (reason === "chosen" || reason === "aborted" || !activeBattles.has(battle.channelId) || getChoice()) return;
+    if (reason === "chosen" || reason === "aborted" || !isLive(battle) || getChoice()) return;
     setChoice(timeoutChoice(poke));
     await msg.edit({
       embeds: [lockedEmbed("⏰ Out of time — a move was chosen automatically.", 0xe67e22)],
@@ -1151,7 +1181,7 @@ async function collectTurnAI(battle) {
 
 async function resolveTurn(battle, state) {
   try {
-    if (!activeBattles.has(battle.channelId)) return;
+    if (!isLive(battle)) return;
     battle.lastActivity = Date.now();
 
     // Apply deferred switches simultaneously now that both trainers are locked in.
@@ -1189,11 +1219,13 @@ async function resolveTurn(battle, state) {
     const slow = p1First ? p2 : p1;
     const fastMove = p1First ? p1Choice : p2Choice;
     const slowMove = p1First ? p2Choice : p1Choice;
-    const fastPrio = fastMove?.priority || 0;
-    const slowPrio = slowMove?.priority || 0;
+    const fastPrio = E.movePriority(fastMove);
+    const slowPrio = E.movePriority(slowMove);
 
     if (!fastMove?.isSwitchOnly && !slowMove?.isSwitchOnly) {
-      if (fastPrio !== slowPrio) {
+      if (fastPrio > slowPrio && slowPrio < 0) {
+        lines.push(`⚡ **${E.battleName(fast)}** moves first — **${E.battleName(slow)}** is winding up a slow move!`);
+      } else if (fastPrio !== slowPrio) {
         lines.push(`⚡ **${E.battleName(fast)}** moves first with a priority move!`);
       } else {
         lines.push(`⚡ **${E.battleName(fast)}** is faster (${p1First ? p1Speed : p2Speed} vs ${p1First ? p2Speed : p1Speed} Spd)`);
@@ -1258,6 +1290,7 @@ async function resolveTurn(battle, state) {
 
     await sendField(battle, faintLog);
     await sleep(1200);
+    if (!isLive(battle)) return;
 
     const p1Alive = battle.p1Team.some(p => p.currentHp > 0);
     const p2Alive = battle.p2Team.some(p => p.currentHp > 0);
@@ -1276,13 +1309,13 @@ async function resolveTurn(battle, state) {
     if (p1Down) {
       E.onSwitchOut(p1);
       const line = await promptReplacement(battle, 1);
-      if (!activeBattles.has(battle.channelId)) return;
+      if (!isLive(battle)) return;
       if (line) entryLines.push(line);
     }
     if (p2Down) {
       E.onSwitchOut(p2);
       const line = await promptReplacement(battle, 2);
-      if (!activeBattles.has(battle.channelId)) return;
+      if (!isLive(battle)) return;
       if (line) entryLines.push(line);
     }
 
@@ -1362,7 +1395,7 @@ function promptReplacement(battle, side) {
 
     collector.on("end", (_c, reason) => {
       if (settled) return;
-      if (reason === "aborted" || !activeBattles.has(battle.channelId)) {
+      if (reason === "aborted" || !isLive(battle)) {
         msg.edit({ components: [] }).catch(() => {});
         return resolve(null);
       }
@@ -1389,6 +1422,9 @@ const REWARDS = {
   draw:     { coins: 100, xp: 20 }
 };
 
+// A forfeit before this turn gives neither side anything.
+const MIN_TURNS_FOR_FORFEIT_REWARD = 3;
+
 const randBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
 /** Adds XP to every Pokemon on a side, levelling up (and evolving) as needed. */
@@ -1409,8 +1445,11 @@ async function awardTeamXp(battle, side, xp) {
 }
 
 async function finishBattle(battle, winnerSide, headline, opts = {}) {
-  const channelId = battle.channelId;
-  cleanupBattle(channelId);
+  // Once per battle. A forfeit typed during an end-of-turn pause used to finish
+  // the battle a second time and pay both sets of rewards.
+  if (battle.finished) return;
+  battle.finished = true;
+  cleanupBattle(battle);
 
   const isDraw = winnerSide === null;
   const winnerId = winnerSide === 1 ? battle.challenger : winnerSide === 2 ? battle.opponent : null;
@@ -1418,10 +1457,19 @@ async function finishBattle(battle, winnerSide, headline, opts = {}) {
   const loserId = loserSide === 1 ? battle.challenger : loserSide === 2 ? battle.opponent : null;
   const aiWon = winnerId === "AI_TRAINER";
 
+  // Quitting pays nobody until a real fight has happened: two accounts could
+  // otherwise challenge and forfeit on repeat for free coins, and one player could
+  // do the same for XP against the AI.
+  const unearned = opts.forfeit && (battle.isAI || battle.turnNumber < MIN_TURNS_FOR_FORFEIT_REWARD);
+
   const detail = [];
 
   try {
-    if (isDraw) {
+    if (unearned) {
+      detail.push(battle.isAI
+        ? "No XP is given for quitting an AI battle."
+        : `No rewards — the battle ended before turn ${MIN_TURNS_FOR_FORFEIT_REWARD}.`);
+    } else if (isDraw) {
       const { coins, xp } = REWARDS.draw;
       for (const side of [1, 2]) {
         const owner = side === 1 ? battle.challenger : battle.opponent;

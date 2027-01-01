@@ -1,11 +1,34 @@
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const url = require("url");
 const { pool } = require("../database");
 const { invalidateBan } = require("./configCache");
 
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "cybermon-admin";
+// There is deliberately no built-in default: this panel is on the public web and
+// the source is public too, so a fixed fallback would be a password anyone can
+// read. Unset means a fresh random token each boot, readable only in the logs.
+let ADMIN_TOKEN = process.env.ADMIN_TOKEN;
+if (!ADMIN_TOKEN) {
+  ADMIN_TOKEN = crypto.randomBytes(24).toString("hex");
+  console.warn(
+    `ADMIN_TOKEN is not set. Using a temporary admin panel token until the next restart: ${ADMIN_TOKEN}`
+  );
+}
+
 const MAX_BODY_BYTES = 1024 * 1024;
+
+/** Hashing first gives equal lengths, which timingSafeEqual requires. */
+function tokenMatches(candidate) {
+  if (typeof candidate !== "string") return false;
+  const digest = (value) => crypto.createHash("sha256").update(value).digest();
+  return crypto.timingSafeEqual(digest(candidate), digest(ADMIN_TOKEN));
+}
+
+// Looking every trainer up over the API at once gets the bot rate limited, and
+// that slows down commands too. Cached users are free; only this many of the
+// newest uncached ones are fetched per page load, the rest show their saved name.
+const MAX_USER_LOOKUPS = 25;
 
 function readJsonBody(req, callback) {
   let body = "";
@@ -54,7 +77,7 @@ async function handleAdminRequest(req, res, client) {
     const authHeader = req.headers["authorization"];
     if (!authHeader) return false;
     const token = authHeader.replace("Bearer ", "").trim();
-    return token === ADMIN_TOKEN;
+    return tokenMatches(token);
   };
 
   // Serve static dashboard HTML
@@ -70,7 +93,7 @@ async function handleAdminRequest(req, res, client) {
   if (pathname === "/api/admin/verify" && method === "POST") {
     readJsonBody(req, (err, data) => {
       if (err) return sendJSON(400, { success: false, message: "Invalid request payload" });
-      if (data.token === ADMIN_TOKEN) {
+      if (tokenMatches(data?.token)) {
         sendJSON(200, { success: true, message: "Authorized" });
       } else {
         sendJSON(401, { success: false, message: "Invalid token" });
@@ -119,12 +142,17 @@ async function handleAdminRequest(req, res, client) {
       const usersRes = await pool.query(usersQuery);
 
       // Try to resolve usernames & avatars via Discord cache/API for richer info
+      let lookupsLeft = MAX_USER_LOOKUPS;
       const users = await Promise.all(usersRes.rows.map(async (row) => {
         let avatarUrl = "https://cdn.discordapp.com/embed/avatars/0.png";
         let discordTag = row.username || `User #${row.user_id}`;
         
         try {
-          const discUser = client.users.cache.get(row.user_id) || await client.users.fetch(row.user_id);
+          let discUser = client.users.cache.get(row.user_id);
+          if (!discUser && lookupsLeft > 0) {
+            lookupsLeft--;
+            discUser = await client.users.fetch(row.user_id);
+          }
           if (discUser) {
             discordTag = discUser.tag;
             avatarUrl = discUser.displayAvatarURL({ dynamic: true, size: 64 }) || avatarUrl;

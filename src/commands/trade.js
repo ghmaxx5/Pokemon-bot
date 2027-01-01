@@ -7,6 +7,7 @@ const { getPokemonIdByPosition } = require("../utils/positionHelper");
 const INVITE_TIMEOUT = 60 * 1000;       // how long an unanswered invite stands
 const IDLE_TIMEOUT = 10 * 60 * 1000;    // an accepted trade with no activity
 const MAX_PER_SIDE = 12;
+const TRADE_CLOSED = "That trade was completed or cancelled before your change went through.";
 
 // tradeId -> trade. `tradeByUser` is the index: the old code scanned the whole
 // map on every subcommand, and a trade that was never cancelled leaked forever
@@ -31,6 +32,16 @@ function dropTrade(trade) {
   activeTrades.delete(trade.id);
   if (tradeByUser.get(trade.user1) === trade.id) tradeByUser.delete(trade.user1);
   if (tradeByUser.get(trade.user2) === trade.id) tradeByUser.delete(trade.user2);
+}
+
+/**
+ * True while this exact trade can still be edited. Every database await is a gap
+ * in which the other trainer can confirm, cancel, or trigger settlement, so edits
+ * must re-check this *after* their last await — checking only on entry let a
+ * well-timed `remove` empty one side while the trade was already settling.
+ */
+function isOpen(trade) {
+  return activeTrades.get(trade.id) === trade && trade.status === "open";
 }
 
 function touch(trade) {
@@ -149,7 +160,7 @@ function tradeEvolutionFor(pokemonId) {
  * listings *inside* the transaction. The old version never re-checked market
  * listings, so a Pokémon could be traded away while still listed for sale.
  */
-async function settle(trade) {
+async function settle(trade, offer1, offer2) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -157,8 +168,8 @@ async function settle(trade) {
     const evolutions = [];
 
     for (const [owner, receiver, side] of [
-      [trade.user1, trade.user2, trade.side1],
-      [trade.user2, trade.user1, trade.side2]
+      [trade.user1, trade.user2, offer1],
+      [trade.user2, trade.user1, offer2]
     ]) {
       if (side.pokemon.length > 0) {
         const res = await client.query(
@@ -245,10 +256,13 @@ async function settle(trade) {
 
 async function runSettlement(trade, message) {
   // Guard against both trainers confirming at the same instant and settling twice.
-  if (trade.status === "settling") return;
+  if (!isOpen(trade)) return;
   trade.status = "settling";
 
-  const result = await settle(trade);
+  // Settle exactly what was confirmed, whatever happens to the live trade after.
+  const offer1 = { pokemon: [...trade.side1.pokemon], coins: trade.side1.coins };
+  const offer2 = { pokemon: [...trade.side2.pokemon], coins: trade.side2.coins };
+  const result = await settle(trade, offer1, offer2);
   dropTrade(trade);
 
   const channel = trade.channel || message.channel;
@@ -263,13 +277,10 @@ async function runSettlement(trade, message) {
   }
 
   const summary = [];
-  if (trade.side1.pokemon.length || trade.side1.coins) {
-    summary.push(`**${trade.name1}** → ${trade.side1.pokemon.length} Pokémon` +
-      (trade.side1.coins ? ` + 🪙 ${trade.side1.coins.toLocaleString()}` : ""));
-  }
-  if (trade.side2.pokemon.length || trade.side2.coins) {
-    summary.push(`**${trade.name2}** → ${trade.side2.pokemon.length} Pokémon` +
-      (trade.side2.coins ? ` + 🪙 ${trade.side2.coins.toLocaleString()}` : ""));
+  for (const [name, offer] of [[trade.name1, offer1], [trade.name2, offer2]]) {
+    if (!offer.pokemon.length && !offer.coins) continue;
+    summary.push(`**${name}** → ${offer.pokemon.length} Pokémon` +
+      (offer.coins ? ` + 🪙 ${offer.coins.toLocaleString()}` : ""));
   }
 
   await channel.send({
@@ -388,6 +399,10 @@ async function execute(message, args, spawns, prefix) {
     const listed = await pool.query("SELECT 1 FROM market_listings WHERE pokemon_db_id = $1", [pokemonDbId]);
     if (listed.rows.length > 0) return message.reply("That Pokémon is listed on the market. Unlist it first.");
 
+    if (!isOpen(trade)) return message.reply(TRADE_CLOSED);
+    if (side.pokemon.length >= MAX_PER_SIDE) {
+      return message.reply(`You can only offer up to ${MAX_PER_SIDE} Pokémon at once.`);
+    }
     if (side.pokemon.includes(pokemonDbId)) return message.reply("That Pokémon is already in the trade.");
     side.pokemon.push(pokemonDbId);
     resetConfirms(trade);
@@ -407,6 +422,8 @@ async function execute(message, args, spawns, prefix) {
 
     const side = sideOf(trade, userId);
     const pokemonDbId = await getPokemonIdByPosition(userId, parseInt(raw, 10));
+
+    if (!isOpen(trade)) return message.reply(TRADE_CLOSED);
 
     // Fall back to matching the raw id: releasing something else mid-trade
     // shifts positions, and the old code then refused to remove anything.
@@ -438,6 +455,7 @@ async function execute(message, args, spawns, prefix) {
       return message.reply(`You only have 🪙 **${balance.toLocaleString()}** Cybercoins.`);
     }
 
+    if (!isOpen(trade)) return message.reply(TRADE_CLOSED);
     sideOf(trade, userId).coins = amount;
     resetConfirms(trade);
     touch(trade);
@@ -497,6 +515,12 @@ async function execute(message, args, spawns, prefix) {
   if (!startedIds.has(userId)) return message.reply(`You haven't started yet! Use \`${prefix}start\`.`);
   if (!startedIds.has(mentioned.id)) return message.reply(`**${mentioned.username}** hasn't started their journey yet.`);
 
+  // Either trainer may have entered another trade during that query. Without this
+  // the older trade is orphaned: still active, but unreachable by its own trainers.
+  if (tradeFor(userId) || tradeFor(mentioned.id)) {
+    return message.reply("One of you just started another trade. Finish or cancel that one first.");
+  }
+
   const newTrade = {
     id: `trade_${++tradeSeq}`,
     user1: userId,
@@ -541,9 +565,11 @@ async function execute(message, args, spawns, prefix) {
   });
 
   collector.on("collect", async (interaction) => {
-    if (!activeTrades.has(newTrade.id)) {
+    // "trade accept" works too, so the invite can be answered before the button is.
+    // Without the status check a late Accept reopened a trade mid-settlement.
+    if (!activeTrades.has(newTrade.id) || newTrade.status !== "pending") {
       collector.stop();
-      return interaction.reply({ content: "That trade is no longer active.", ephemeral: true }).catch(() => {});
+      return interaction.reply({ content: "That invite has already been answered.", ephemeral: true }).catch(() => {});
     }
 
     if (interaction.customId === "trade_decline") {

@@ -77,9 +77,14 @@ function parseCollectionArgs(args) {
       const v = takeValue(i);
       if (v) { page = parseInt(v, 10) || 1; i++; }
     } else if (arg === "--name" || arg === "--search" || arg === "-n") {
-      const v = takeValue(i);
+      // Names can be several words ("mr mime"), so take everything up to the next
+      // flag. A number after the name is still the page, as in `--name mr mime 2`.
+      const words = [];
+      while (args[i + 1] && !args[i + 1].startsWith("--") && !(words.length && /^\d+$/.test(args[i + 1]))) {
+        words.push(args[++i]);
+      }
       // `--name` with a value searches; bare `--name` sorts alphabetically.
-      if (v) { filters.name = v.toLowerCase(); i++; } else sort = "name";
+      if (words.length) filters.name = words.join(" ").toLowerCase(); else sort = "name";
     } else if (arg === "--type" || arg === "-t") {
       const v = takeValue(i);
       if (v) { filters.type = v.toLowerCase(); i++; }
@@ -121,12 +126,20 @@ function parseCollectionArgs(args) {
   return { page: Math.max(1, page), sort, filters, unknown };
 }
 
+/** Species are stored as "mr-mime" but people type "mr mime"; match either. */
+function looseName(name) {
+  return String(name).toLowerCase().replace(/-/g, " ");
+}
+
 function applyFilters(rows, f = {}) {
   return rows.filter(p => {
     if (f.shiny && !p.shiny) return false;
     if (f.favorite && !p.favorite) return false;
     if (f.holding && !p.held_item) return false;
-    if (f.name && !p._name.includes(f.name) && !p._species.toLowerCase().includes(f.name)) return false;
+    if (f.name) {
+      const wanted = looseName(f.name);
+      if (!looseName(p._name).includes(wanted) && !looseName(p._species).includes(wanted)) return false;
+    }
     if (f.nature && (p.nature || "").toLowerCase() !== f.nature) return false;
     if (f.rarity && p._rarity !== f.rarity) return false;
     if (f.minLevel != null && !isNaN(f.minLevel) && p.level < f.minLevel) return false;

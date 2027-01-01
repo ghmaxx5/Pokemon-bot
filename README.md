@@ -44,7 +44,7 @@ app_port: 7860
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) v18 or higher
+- [Node.js](https://nodejs.org/) v22 or higher
 - [PostgreSQL](https://www.postgresql.org/) database
 - A Discord bot token from the [Discord Developer Portal](https://discord.com/developers/applications)
 
@@ -67,44 +67,53 @@ Create a `.env` file in the root directory:
 TOKEN=your_discord_bot_token_here
 DATABASE_URL=postgresql://user:password@localhost:5432/cybermon
 ADMIN_SECRET=your_secret_admin_password
+ADMIN_TOKEN=a_long_random_token_for_the_admin_panel
+BOT_OWNER_ID=your_discord_user_id
 ```
+
+- `ADMIN_SECRET` is the word typed after `c!admin`. Only bot owners can use the command, whatever the secret is.
+- `ADMIN_TOKEN` is the password for the `/admin` web panel. If it is not set, the bot makes a new random one on each start and prints it to the logs.
+- `BOT_OWNER_ID` adds extra owners (separate several IDs with commas). The owner of the Discord application always counts as one.
+- If your local PostgreSQL does not use SSL, add `?sslmode=disable` to the end of `DATABASE_URL`.
 
 ### Running the Bot
 
 ```bash
-node index.js
+npm start
 ```
+
+The database tables are created automatically on the first start.
 
 ---
 
 ## 📋 Commands
 
-All commands use the `p!` prefix by default (configurable per server).
+All commands use the `c!` prefix by default (configurable per server).
 
 ### 🌟 Getting Started
 | Command | Description |
 |---|---|
-| `p!start` | Begin your Pokémon journey & pick a starter |
-| `p!daily` | Claim your daily Cybercoin reward |
-| `p!profile` | View your trainer profile |
-| `p!ping` | Check bot latency & status |
-| `p!help` | Paginated help menu with all commands |
+| `c!start` | Begin your Pokémon journey & pick a starter |
+| `c!daily` | Claim your daily Cybercoin reward |
+| `c!profile` | View your trainer profile |
+| `c!ping` | Check bot latency & status |
+| `c!help` | Paginated help menu with all commands |
 
 ### 🎮 Pokémon
 | Command | Description |
 |---|---|
-| `p!catch <name>` | Catch a wild Pokémon (spaces or dashes both work) |
-| `p!hint` | Get a hint for the current wild Pokémon |
-| `p!pokemon` | View your Pokémon collection |
-| `p!info <id>` | Detailed info with ◀ ▶ navigation arrows |
-| `p!select <id>` | Set your active Pokémon |
-| `p!favorite <id>` | Toggle favorite on a Pokémon |
-| `p!nickname <id> <name>` | Give a Pokémon a nickname |
-| `p!release <id>` | Release a Pokémon permanently |
-| `p!evolve` | Evolve your active Pokémon |
-| `p!dex <name/id>` | Pokédex entry with form tabs |
+| `c!catch <name>` | Catch a wild Pokémon (spaces or dashes both work) |
+| `c!hint` | Get a hint for the current wild Pokémon |
+| `c!pokemon` | View your Pokémon collection |
+| `c!info <id>` | Detailed info with ◀ ▶ navigation arrows |
+| `c!select <id>` | Set your active Pokémon |
+| `c!favorite <id>` | Toggle favorite on a Pokémon |
+| `c!nickname <id> <name>` | Give a Pokémon a nickname |
+| `c!release <id>` | Release a Pokémon permanently |
+| `c!evolve` | Evolve your active Pokémon |
+| `c!dex <name/id>` | Pokédex entry with form tabs |
 
-**Collection Filters for `p!pokemon`:**
+**Collection Filters for `c!pokemon`:**
 ```
 --shiny  --fav  --legendary  --mythical
 --type <type>  --name <name>  --iv  --level
@@ -113,67 +122,67 @@ All commands use the `p!` prefix by default (configurable per server).
 ### ⚔️ Battling
 | Command | Description |
 |---|---|
-| `p!battle @user` | Challenge a trainer to a 3v3 battle |
-| `p!battle ai` | Fight an AI trainer |
-| `p!moves <id>` | View & equip moves for a Pokémon |
-| `p!moves set <slot> <move>` | Equip a move to slot 1–4 |
-| `p!moveinfo <move>` | Detailed move info |
+| `c!battle @user` | Challenge a trainer to a 3v3 battle |
+| `c!battle ai` | Fight an AI trainer |
+| `c!moves <id>` | View & equip moves for a Pokémon |
+| `c!moves set <slot> <move>` | Equip a move to slot 1–4 |
+| `c!moveinfo <move>` | Detailed move info |
 
 ### 💰 Economy & Shop
 | Command | Description |
 |---|---|
-| `p!balance` | Check your Cybercoin balance |
-| `p!give @user <amount>` | Send Cybercoins to another user |
-| `p!shop` | Browse all items |
-| `p!shop buy <item>` | Purchase an item |
-| `p!shop hold <item> <id>` | Give an item to a Pokémon to hold |
-| `p!shop unhold <id>` | Remove a held item |
-| `p!inventory` | View your backpack |
+| `c!balance` | Check your Cybercoin balance |
+| `c!give @user <amount>` | Send Cybercoins to another user |
+| `c!shop` | Browse all items |
+| `c!shop buy <item>` | Purchase an item |
+| `c!shop hold <item> <id>` | Give an item to a Pokémon to hold |
+| `c!shop unhold <id>` | Remove a held item |
+| `c!inventory` | View your backpack |
 
 ### 🏪 Market & Trading
 | Command | Description |
 |---|---|
-| `p!market` | Browse all listings |
-| `p!market list <id> <price>` | List a Pokémon for sale |
-| `p!market buy <listing>` | Buy a listed Pokémon |
-| `p!market remove <listing>` | Remove your listing |
-| `p!market search <name>` | Search by Pokémon name |
-| `p!trade @user` | Initiate a trade |
-| `p!trade add <id>` | Add a Pokémon to the trade |
-| `p!trade confirm` | Confirm the trade |
-| `p!trade cancel` | Cancel the trade |
+| `c!market` | Browse all listings |
+| `c!market list <id> <price>` | List a Pokémon for sale |
+| `c!market buy <listing>` | Buy a listed Pokémon |
+| `c!market remove <listing>` | Remove your listing |
+| `c!market search <name>` | Search by Pokémon name |
+| `c!trade @user` | Initiate a trade |
+| `c!trade add <id>` | Add a Pokémon to the trade |
+| `c!trade confirm` | Confirm the trade |
+| `c!trade cancel` | Cancel the trade |
 
 ### ⚙️ Server Settings
 *(Requires Manage Server permission)*
 
 | Command | Description |
 |---|---|
-| `p!server` | View current server configuration |
-| `p!server prefix <prefix>` | Change the command prefix |
-| `p!server spawn add #channel` | Add a Pokémon spawn channel |
-| `p!server spawn remove #channel` | Remove a spawn channel |
-| `p!server spawn list` | List all configured spawn channels |
-| `p!server spawn reset` | Spawn in all channels (no redirect) |
+| `c!server` | View current server configuration |
+| `c!server prefix <prefix>` | Change the command prefix |
+| `c!server spawn add #channel` | Add a Pokémon spawn channel |
+| `c!server spawn remove #channel` | Remove a spawn channel |
+| `c!server spawn list` | List all configured spawn channels |
+| `c!server spawn reset` | Spawn in all channels (no redirect) |
 
 ### 🔐 Admin Commands
-*(Requires the admin secret set in `.env`)*
+*(Bot owners only, and requires the admin secret set in `.env`)*
 
 ```
-p!admin <secret> addcoins @user <amount> [reason]
-p!admin <secret> setcoins @user <amount> [reason]
-p!admin <secret> addall <amount>
-p!admin <secret> spawn wild <pokemon> [iv%] [shiny]
-p!admin <secret> spawn @user <pokemon> [iv%] [level] [shiny]
+c!admin <secret> addcoins @user <amount> [reason]
+c!admin <secret> setcoins @user <amount> [reason]
+c!admin <secret> addall <amount>
+c!admin <secret> spawn wild <pokemon> [iv%] [shiny]
+c!admin <secret> spawn @user <pokemon> [iv%] [level] [shiny]
 ```
 
 **Coin commands DM the user automatically** with a Cybermon Team notification showing the change, new balance, and optional reason message.
 
 **`spawn wild` examples:**
 ```
-p!admin cyberadmin spawn wild charizard
-p!admin cyberadmin spawn wild charizard 100 shiny
-p!admin cyberadmin spawn wild holi spirit greninja shiny
-p!admin cyberadmin spawn wild eternatus 85
+c!admin <ADMIN_SECRET> spawn wild charizard
+c!admin <ADMIN_SECRET> spawn wild charizard 100 shiny
+c!admin <ADMIN_SECRET> spawn wild holi spirit greninja shiny
+c!admin <ADMIN_SECRET> spawn wild eternatus 85
 ```
 
 ---

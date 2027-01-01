@@ -20,6 +20,13 @@ async function execute(message, args, spawns, prefix) {
   try {
     await client.query("BEGIN");
 
+    // Lock both wallets in a fixed order. Two people paying each other at the same
+    // moment would otherwise each hold one row and wait forever for the other.
+    await client.query(
+      "SELECT 1 FROM users WHERE user_id = ANY($1::text[]) ORDER BY user_id FOR UPDATE",
+      [[userId, mentioned.id]]
+    );
+
     const sender = await client.query("SELECT balance FROM users WHERE user_id = $1 AND started = TRUE FOR UPDATE", [userId]);
     if (sender.rows.length === 0) {
       await client.query("ROLLBACK");

@@ -107,6 +107,9 @@ async function execute(message, args, spawns, prefix) {
     const selectRows = buildSelectRows(availableMoves);
     const reply = await message.channel.send({ embeds: [embed], components: selectRows });
 
+    // This menu stays open for 90 seconds, long enough to trade or sell the Pokemon.
+    const noLongerYours = { content: "That Pokémon is no longer in your collection.", embeds: [], components: [] };
+
     const collector = reply.createMessageComponentCollector({
       filter: (i) => i.user.id === userId,
       time: 90000,
@@ -120,11 +123,12 @@ async function execute(message, args, spawns, prefix) {
 
           const lock = await getPokemonLock(p.id);
           if (lock) {
-            return interaction.reply({ content: `You cannot change moves on this Pokémon — ${lock.reason}`, ephemeral: true }).catch(() => {});
+            return interaction.reply({ content: `You cannot change moves on this Pokémon — it's ${lock.label}.`, ephemeral: true }).catch(() => {});
           }
 
-          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1", [p.id]);
+          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1 AND user_id = $2", [p.id, userId]);
           const row = current.rows[0];
+          if (!row) return interaction.update(noLongerYours).catch(() => {});
           const slots = [row.move1, row.move2, row.move3, row.move4];
 
           if (slots.includes(moveName)) {
@@ -154,7 +158,7 @@ async function execute(message, args, spawns, prefix) {
           }
 
           const slotCol = `move${slotIdx + 1}`;
-          await pool.query(`UPDATE pokemon SET ${slotCol} = $1 WHERE id = $2`, [moveName, p.id]);
+          await pool.query(`UPDATE pokemon SET ${slotCol} = $1 WHERE id = $2 AND user_id = $3`, [moveName, p.id, userId]);
 
           const moveEmoji = getTypeEmoji(availableMoves.find(m => m.name === moveName)?.type || "normal");
           const updatedSlots = [...slots];
@@ -167,22 +171,24 @@ async function execute(message, args, spawns, prefix) {
             ephemeral: true
           }).catch(() => {});
         } else if (interaction.customId === "replace_cancel") {
-          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1", [p.id]);
+          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1 AND user_id = $2", [p.id, userId]);
           const row = current.rows[0];
+          if (!row) return interaction.update(noLongerYours).catch(() => {});
           embed.setDescription(buildMainDesc([row.move1, row.move2, row.move3, row.move4]));
           await interaction.update({ embeds: [embed], components: selectRows }).catch(() => {});
         } else if (interaction.customId.startsWith("replace_")) {
           const lock = await getPokemonLock(p.id);
           if (lock) {
-            return interaction.reply({ content: `You cannot change moves on this Pokémon — ${lock.reason}`, ephemeral: true }).catch(() => {});
+            return interaction.reply({ content: `You cannot change moves on this Pokémon — it's ${lock.label}.`, ephemeral: true }).catch(() => {});
           }
 
           const parts = interaction.customId.split("_");
           const slotIdx = parseInt(parts[1], 10);
           const moveName = parts.slice(2).join("_");
 
-          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1", [p.id]);
+          const current = await pool.query("SELECT move1, move2, move3, move4 FROM pokemon WHERE id = $1 AND user_id = $2", [p.id, userId]);
           const row = current.rows[0];
+          if (!row) return interaction.update(noLongerYours).catch(() => {});
           const slots = [row.move1, row.move2, row.move3, row.move4];
           if (slots.includes(moveName)) {
             embed.setDescription(buildMainDesc(slots));
@@ -192,7 +198,7 @@ async function execute(message, args, spawns, prefix) {
 
           const oldMove = slots[slotIdx];
           const slotCol = `move${slotIdx + 1}`;
-          await pool.query(`UPDATE pokemon SET ${slotCol} = $1 WHERE id = $2`, [moveName, p.id]);
+          await pool.query(`UPDATE pokemon SET ${slotCol} = $1 WHERE id = $2 AND user_id = $3`, [moveName, p.id, userId]);
 
           const moveEmoji = getTypeEmoji(availableMoves.find(m => m.name === moveName)?.type || "normal");
           slots[slotIdx] = moveName;
@@ -223,7 +229,7 @@ async function handleEquipMove(message, args, p, data, pokeName, userId, prefix)
   }
 
   const lock = await getPokemonLock(p.id);
-  if (lock) return message.reply(`You cannot change moves on this Pokémon — ${lock.reason}`);
+  if (lock) return message.reply(`You cannot change moves on this Pokémon — it's ${lock.label}.`);
 
   let slot = null;
   let moveTokens = [];

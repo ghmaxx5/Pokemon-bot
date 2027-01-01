@@ -1,7 +1,8 @@
-const { EmbedBuilder, PermissionsBitField } = require("discord.js");
+const { EmbedBuilder } = require("discord.js");
 const { pool } = require("../database");
 const { getPokemonById, getPokemonByName, getPokemonImage } = require("../data/pokemonLoader");
 const { capitalize, generateIVs, randomNature } = require("../utils/helpers");
+const { isBotOwner } = require("../utils/owner");
 
 const ADMIN_SECRET = process.env.ADMIN_SECRET || "cyberadmin";
 
@@ -10,9 +11,9 @@ async function execute(message, args, spawns, prefix) {
     return;
   }
 
-  const isServerAdmin = message.member && message.member.permissions.has(PermissionsBitField.Flags.Administrator);
-  const isBotOwner = process.env.BOT_OWNER_ID && message.author.id === process.env.BOT_OWNER_ID;
-  if (!isServerAdmin && !isBotOwner) {
+  // Bot owners only. This used to also accept any server administrator, which let
+  // anyone mint coins for the whole bot from a server they made themselves.
+  if (!(await isBotOwner(message.client, message.author.id))) {
     return;
   }
 
