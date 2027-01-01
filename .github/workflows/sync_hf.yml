@@ -1,8 +1,8 @@
 name: Sync to Hugging Face Space
 
+# The live bot runs on Render, so this no longer runs on every push to main.
+# It can still be started by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
